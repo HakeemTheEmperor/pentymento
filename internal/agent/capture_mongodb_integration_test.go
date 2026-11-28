@@ -167,6 +167,14 @@ func inserts(op bson.Raw, into map[int64]bool) {
 // TestOplogCaptureSurvivesKills (Build Order C19): an agent capturing a
 // busy replica set is killed at random points, then stopped gracefully;
 // every insert since capture began is stored and no gap was needed.
+//
+// Capture begins with its first stored batch: until then there is no
+// checkpoint, and a new agent starts where the server stands. A batch is
+// stored after 10 s, or sooner by size; on MongoDB 8.0 and later each
+// InsertMany is one applyOps entry, so the writer here fills a batch by
+// size only after tens of seconds, and a round shorter than 10 s stores
+// nothing. The first agent is therefore killed only once it has stored a
+// batch; the later rounds are killed at random, before or after a flush.
 func TestOplogCaptureSurvivesKills(t *testing.T) {
 	for _, version := range dbtest.MongoDBVersions() {
 		t.Run(version, func(t *testing.T) {
@@ -185,10 +193,19 @@ func TestOplogCaptureSurvivesKills(t *testing.T) {
 			for round := range 5 {
 				c := startChild(t, dir, fmt.Sprintf("k%d", round))
 				waitFor(t, "the lease", 15*time.Second, func() bool { return c.saw("held") })
-				// Long enough, now and then, for a batch to be stored.
+				if round == 0 {
+					// Capture begins: the first batch is stored.
+					waitFor(t, "the first batch", time.Minute, func() bool { return checkpoint(t, dir) != nil })
+				}
+				// Sometimes long enough for another batch, sometimes not.
 				time.Sleep(time.Duration(1000+rng.IntN(14000)) * time.Millisecond)
 				_ = c.cmd.Process.Kill()
 				<-c.exit //nolint:errcheck // killed
+				if cp := checkpoint(t, dir); cp != nil {
+					t.Logf("round %d killed; checkpoint at %s, generation %d", round, cp.Position, cp.Generation)
+				} else {
+					t.Logf("round %d killed before any checkpoint", round)
+				}
 			}
 			stopWriting()
 			last := <-lastID
