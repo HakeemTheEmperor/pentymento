@@ -79,11 +79,6 @@ func (*Engine) Extract(context.Context, instance.Instance, engine.Target, engine
 	return nil, errNotYet
 }
 
-// Rewind comes with point-in-time restores.
-func (*Engine) Rewind(context.Context, engine.Target, engine.RestoreRequest, engine.StartFunc) (*engine.Reached, error) {
-	return nil, errNotYet
-}
-
 // VerifyContents comes with verification.
 func (*Engine) VerifyContents(context.Context, instance.Instance, json.RawMessage) ([]engine.Finding, error) {
 	return nil, errNotYet

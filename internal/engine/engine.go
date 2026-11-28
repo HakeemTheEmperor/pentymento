@@ -217,6 +217,9 @@ type RestoreRequest struct {
 	Point Point
 	// DataDir is an empty directory for the instance's data.
 	DataDir string
+	// WorkDir is a private directory for temporary files, such as the
+	// oplog staged for replay.
+	WorkDir string
 }
 
 // Reached is where a side instance stopped replaying: the point actually

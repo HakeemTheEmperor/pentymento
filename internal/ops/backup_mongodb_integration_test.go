@@ -33,6 +33,13 @@ import (
 // and an app database holding about 60 MB in one collection.
 func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine, *mongo.Client) {
 	t.Helper()
+	return mgServerWith(t, mg, 400000)
+}
+
+// mgServerWith is mgServer with n documents of about 150 bytes in
+// app.orders.
+func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mongodb.Engine, *mongo.Client) {
+	t.Helper()
 	ctx := context.Background()
 	admin, err := mongo.Connect(options.Client().ApplyURI(mg.URI))
 	if err != nil {
@@ -53,10 +60,10 @@ func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine,
 	orders := admin.Database("app").Collection("orders")
 	note := make([]byte, 64)
 	docs := make([]any, 0, 5000)
-	for i := range 400000 {
+	for i := range n {
 		_, _ = rand.Read(note)
 		docs = append(docs, bson.D{{Key: "_id", Value: i}, {Key: "note", Value: hex.EncodeToString(note)}})
-		if len(docs) == cap(docs) {
+		if len(docs) == cap(docs) || i == n-1 {
 			if _, err := orders.InsertMany(ctx, docs); err != nil {
 				t.Fatal(err)
 			}

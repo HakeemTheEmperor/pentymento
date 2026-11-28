@@ -46,12 +46,21 @@ func fakeMongodump(mode string) {
 			conf, _ = os.ReadFile(p) // #nosec G304 G703 -- test fake
 		}
 	}
-	var stdin []byte
-	if strings.HasPrefix(mode, "restore") {
+	var stdin, oplog []byte
+	log := os.Getenv("PENTYM_MONGODUMP_FAKE_LOG")
+	for _, a := range os.Args[1:] {
+		if dir, ok := strings.CutPrefix(a, "--dir="); ok {
+			// An oplog replay: keep the staged oplog, and the record apart
+			// from the archive restore's.
+			oplog, _ = os.ReadFile(filepath.Join(dir, oplogFile)) // #nosec G304 G703 -- test fake
+			log += ".replay"
+		}
+	}
+	if strings.HasPrefix(mode, "restore") && oplog == nil {
 		stdin, _ = io.ReadAll(os.Stdin)
 	}
-	b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": os.Environ(), "config": string(conf), "stdin": stdin})
-	_ = os.WriteFile(os.Getenv("PENTYM_MONGODUMP_FAKE_LOG"), b, 0o600) // #nosec G703 -- test fake
+	b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": os.Environ(), "config": string(conf), "stdin": stdin, "oplog": oplog})
+	_ = os.WriteFile(log, b, 0o600) // #nosec G703 -- test fake
 	switch mode {
 	case "restore-fail":
 		fmt.Fprintln(os.Stderr, "Failed: app.orders: error restoring from archive: E11000 duplicate key")
@@ -128,6 +137,8 @@ type fakeRecord struct {
 	Env    []string `json:"env"`
 	Config string   `json:"config"`
 	Stdin  []byte   `json:"stdin"`
+	// Oplog is the oplog.bson an oplog replay was given.
+	Oplog []byte `json:"oplog"`
 }
 
 func readRecord(t *testing.T, log string) fakeRecord {

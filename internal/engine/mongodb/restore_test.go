@@ -100,8 +100,10 @@ func TestRestoreFailures(t *testing.T) {
 	if _, _, err := e.Restore(context.Background(), req, start); err == nil {
 		t.Error("an unreadable version was accepted")
 	}
+	// A standalone snapshot has no oplog position to replay from.
+	req.Backup.EngineVersion = "7.0.14"
 	req.Point = engine.Point{Before: "1:1"}
-	if _, _, err := e.Restore(context.Background(), req, start); !errors.Is(err, errNotYet) {
-		t.Errorf("restore to a point = %v", err)
+	if _, _, err := e.Restore(context.Background(), req, start); err == nil || !strings.Contains(err.Error(), "standalone") {
+		t.Errorf("restore of a standalone snapshot to a point = %v", err)
 	}
 }
