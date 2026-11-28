@@ -74,11 +74,6 @@ func (e *Engine) findTool(name string) (string, error) {
 	return toolrun.Find(name, "mongodb", e.ToolDirs, e.LookPath)
 }
 
-// Extract comes with point-in-time restores.
-func (*Engine) Extract(context.Context, instance.Instance, engine.Target, engine.ExtractRequest) (*engine.ExtractResult, error) {
-	return nil, errNotYet
-}
-
 // VerifyContents comes with verification.
 func (*Engine) VerifyContents(context.Context, instance.Instance, json.RawMessage) ([]engine.Finding, error) {
 	return nil, errNotYet

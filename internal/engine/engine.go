@@ -229,6 +229,16 @@ type Reached struct {
 	Time     time.Time
 }
 
+// Message IDs for extraction, shared by the engines (see docs/errors).
+const (
+	// IDObjectExists: an object cannot be loaded in place, because its
+	// name is taken in production.
+	IDObjectExists msg.ID = "PTM-6003"
+	// IDObjectMissing: an object asked for was not there at the restore
+	// point, or has nowhere to go in production.
+	IDObjectMissing msg.ID = "PTM-6004"
+)
+
 // ExtractRequest asks to copy objects from a side instance into
 // production, under a safe name unless InPlace (PRD 7.5).
 type ExtractRequest struct {

@@ -91,25 +91,34 @@ func (e *Engine) restoreArchive(ctx context.Context, c instance.Conn, req engine
 
 // mongorestore runs mongorestore against a side instance as its
 // superuser, with args after the connection options.
-// The password goes in a --config file, never in the arguments.
 func (e *Engine) mongorestore(ctx context.Context, c instance.Conn, stdin io.Reader, args ...string) error {
-	bin, err := e.findTool("mongorestore")
+	cmd, err := e.sideCmd("mongorestore", c, args...)
 	if err != nil {
 		return err
+	}
+	cmd.Stdin = stdin
+	return e.Runner.Run(ctx, cmd)
+}
+
+// sideCmd prepares a database tool to connect to a side instance as its
+// superuser, with args after the connection options. The password goes
+// in a --config file, never in the arguments.
+func (e *Engine) sideCmd(tool string, c instance.Conn, args ...string) (*toolrun.Cmd, error) {
+	bin, err := e.findTool(tool)
+	if err != nil {
+		return nil, err
 	}
 	conf := toolrun.MongoConfig(c.Password)
 	f, err := toolrun.WriteSecretFile(e.Runner.SecretDir, ".yaml", conf)
 	conf.Clear()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	uri := "mongodb://" + net.JoinHostPort(c.Host, strconv.Itoa(c.Port)) + "/?directConnection=true&authSource=admin"
-	cmd := &toolrun.Cmd{
-		Tool: "mongorestore", Path: bin, RunID: e.RunID,
+	return &toolrun.Cmd{
+		Tool: tool, Path: bin, RunID: e.RunID,
 		Args:    append([]string{"--uri=" + uri, "--username=" + c.User, "--config=" + f.Path}, args...),
 		Files:   []*toolrun.SecretFile{f},
 		Secrets: []secrets.Secret{c.Password},
-		Stdin:   stdin,
-	}
-	return e.Runner.Run(ctx, cmd)
+	}, nil
 }

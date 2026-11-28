@@ -23,10 +23,11 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
 )
 
-// Message IDs for extraction (see docs/errors).
+// Message IDs for extraction (see docs/errors), shared with the other
+// engines.
 const (
-	IDObjectExists  msg.ID = "PTM-6003"
-	IDObjectMissing msg.ID = "PTM-6004"
+	IDObjectExists  = engine.IDObjectExists
+	IDObjectMissing = engine.IDObjectMissing
 )
 
 // maxIdentifier is Postgres' longest name, in bytes.

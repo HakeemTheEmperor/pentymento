@@ -65,11 +65,18 @@ func (s *oplogSink) stored() repo.OplogTS {
 // app.events.
 func oplogEntryTS(t *testing.T, admin *mongo.Client, note string) repo.OplogTS {
 	t.Helper()
+	return insertTS(t, admin, "app.events", note)
+}
+
+// insertTS finds the oplog timestamp of the insert of a note into a
+// collection.
+func insertTS(t *testing.T, admin *mongo.Client, ns, note string) repo.OplogTS {
+	t.Helper()
 	var e struct {
 		TS bson.Timestamp `bson:"ts"`
 	}
 	err := admin.Database("local").Collection("oplog.rs").FindOne(context.Background(),
-		bson.D{{Key: "ns", Value: "app.events"}, {Key: "op", Value: "i"}, {Key: "o.note", Value: note}}).Decode(&e)
+		bson.D{{Key: "ns", Value: ns}, {Key: "op", Value: "i"}, {Key: "o.note", Value: note}}).Decode(&e)
 	if err != nil {
 		t.Fatalf("find %s in the oplog: %v", note, err)
 	}
@@ -91,7 +98,13 @@ func serverTime(t *testing.T, admin *mongo.Client) time.Time {
 // eventNotes lists app.events' notes, in _id order.
 func eventNotes(t *testing.T, cl *mongo.Client) string {
 	t.Helper()
-	cur, err := cl.Database("app").Collection("events").Find(context.Background(), bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	return notesOf(t, cl, "events")
+}
+
+// notesOf lists a collection of app's notes, in _id order.
+func notesOf(t *testing.T, cl *mongo.Client, coll string) string {
+	t.Helper()
+	cur, err := cl.Database("app").Collection(coll).Find(context.Background(), bson.D{}, options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,11 +135,14 @@ func connectTo(t *testing.T, c instance.Conn, user, password string) *mongo.Clie
 }
 
 // TestMongoDBPointInTime (Build Order C22): the oplog is captured around a
-// snapshot while events a, b, c and d are written; restores to a time
-// between b and c and to just before c's oplog entry hold a and b only,
-// with the rest of the database as it was. A time after the newest stored
-// entry is refused. A rewind to the same time leaves a data directory that
-// starts as a server with the deployment's own users and a and b.
+// snapshot while events a, b, c and d are written, then a later write goes
+// to app.audit and app.events is dropped. Restores to a time between b and
+// c and to just before c's oplog entry hold a and b only, with the rest of
+// the database as it was then. A time after the newest stored entry is
+// refused. Extraction loads events back into production under a safe name
+// (then _2), or in place now it is gone, with its index, and leaves audit
+// as it is. A rewind to the same time leaves a data directory that starts
+// as a server with the deployment's own users and a and b.
 func TestMongoDBPointInTime(t *testing.T) {
 	for _, version := range dbtest.MongoDBVersions() {
 		t.Run(version, func(t *testing.T) {
@@ -134,6 +150,9 @@ func TestMongoDBPointInTime(t *testing.T) {
 			mg := dbtest.StartMongoDB(t, version)
 			target, eng, admin := mgServerWith(t, mg, 2000)
 			events := admin.Database("app").Collection("events")
+			if _, err := events.Indexes().CreateOne(ctx, mongo.IndexModel{Keys: bson.D{{Key: "note", Value: 1}}}); err != nil {
+				t.Fatal(err)
+			}
 			insert := func(id int, note string) {
 				t.Helper()
 				if _, err := events.InsertOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "note", Value: note}}); err != nil {
@@ -164,27 +183,43 @@ func TestMongoDBPointInTime(t *testing.T) {
 				t.Fatalf("backup: %v", err)
 			}
 			insert(2, "b")
+			want := mongoChecksums(t, admin)
+			delete(want, "events")
 			time.Sleep(1200 * time.Millisecond)
 			between := serverTime(t, admin)
 			time.Sleep(1200 * time.Millisecond)
 			insert(3, "c")
 			c := oplogEntryTS(t, admin, "c")
 			insert(4, "d")
-			d := oplogEntryTS(t, admin, "d")
-			waitUntil(t, "capture to store the writes", 2*time.Minute, func() bool { return !sink.stored().Less(d) })
+			audit := admin.Database("app").Collection("audit")
+			if _, err := audit.InsertOne(ctx, bson.D{{Key: "_id", Value: 1}, {Key: "note", Value: "after the point"}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := events.Drop(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := audit.InsertOne(ctx, bson.D{{Key: "_id", Value: 2}, {Key: "note", Value: "after the drop"}}); err != nil {
+				t.Fatal(err)
+			}
+			end := insertTS(t, admin, "app.audit", "after the drop")
+			waitUntil(t, "capture to store the writes", 2*time.Minute, func() bool { return !sink.stored().Less(end) })
 			stopCapture()
 			if err := <-captured; err != nil {
 				t.Fatalf("capture: %v", err)
 			}
-			want := mongoChecksums(t, admin)
-			delete(want, "events")
 			t.Logf("time between b and c %s, c at %s", between, oplogText(c))
 
 			set, work := sideInstances(t, testProviders()[0])
+			var restoreExtract func(t *testing.T, p engine.Point, rewindDir string, ex *engine.ExtractRequest) (*RestoreResult, error)
 			restore := func(t *testing.T, p engine.Point, rewindDir string) (*RestoreResult, error) {
 				t.Helper()
+				return restoreExtract(t, p, rewindDir, nil)
+			}
+			restoreExtract = func(t *testing.T, p engine.Point, rewindDir string, ex *engine.ExtractRequest) (*RestoreResult, error) {
+				t.Helper()
 				o := f.restore(t, eng, set, work)
-				o.Target, o.Point, o.RewindDir = target, p, rewindDir
+				o.Target, o.Point, o.RewindDir, o.Extract = target, p, rewindDir, ex
+				o.Suffix = func(at time.Time) string { return "_recovered_" + at.UTC().Format("20060102") }
 				rctx, cancel := context.WithTimeout(ctx, restoreDeadline)
 				defer cancel()
 				return o.Run(rctx)
@@ -234,6 +269,57 @@ func TestMongoDBPointInTime(t *testing.T) {
 				if !errors.As(err, &me) || me.Code != msg.ExitUnrecoverable || me.Message.ID != IDUnreachable ||
 					!strings.Contains(me.Message.Fact, "after the newest stored change") {
 					t.Errorf("restore after the newest entry = %v", err)
+				}
+			})
+
+			t.Run("extract", func(t *testing.T) {
+				at := engine.Point{Time: between}
+				res, err := restoreExtract(t, at, "", &engine.ExtractRequest{Objects: []string{"app.events"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := "events_recovered_" + between.UTC().Format("20060102")
+				if ex := res.Extracted; len(ex.Objects) != 1 || ex.Objects[0].Source != "app.events" || ex.Objects[0].Name != "app."+name || ex.Objects[0].Rows != 2 {
+					t.Fatalf("extracted %+v", ex.Objects)
+				}
+				if res.Instance != nil {
+					t.Error("the side instance was kept after the extraction")
+				}
+				if got := notesOf(t, admin, name); got != "a,b" {
+					t.Errorf("%s holds %q", name, got)
+				}
+				specs, err := admin.Database("app").Collection(name).Indexes().ListSpecifications(ctx)
+				if err != nil || len(specs) != 2 {
+					t.Errorf("indexes of %s: %+v, %v", name, specs, err)
+				}
+				// Later writes elsewhere are untouched.
+				if got := notesOf(t, admin, "audit"); got != "after the point,after the drop" {
+					t.Errorf("audit = %q", got)
+				}
+
+				res, err = restoreExtract(t, at, "", &engine.ExtractRequest{Objects: []string{"app.events"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := res.Extracted.Objects[0].Name; got != "app."+name+"_2" {
+					t.Errorf("a second restore named %s", got)
+				}
+
+				res, err = restoreExtract(t, at, "", &engine.ExtractRequest{Objects: []string{"app.events"}, InPlace: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := res.Extracted.Objects[0].Name; got != "app.events" || eventNotes(t, admin) != "a,b" {
+					t.Errorf("in place: %s holds %q", got, eventNotes(t, admin))
+				}
+				var me *msg.Error
+				_, err = restoreExtract(t, at, "", &engine.ExtractRequest{Objects: []string{"app.events"}, InPlace: true})
+				if !errors.As(err, &me) || me.Message.ID != engine.IDObjectExists {
+					t.Errorf("in place over an existing collection = %v", err)
+				}
+				_, err = restoreExtract(t, at, "", &engine.ExtractRequest{Objects: []string{"app.no_such"}})
+				if !errors.As(err, &me) || me.Message.ID != engine.IDObjectMissing {
+					t.Errorf("a missing collection = %v", err)
 				}
 			})
 

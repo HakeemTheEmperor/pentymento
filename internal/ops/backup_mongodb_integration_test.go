@@ -37,7 +37,8 @@ func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine,
 }
 
 // mgServerWith is mgServer with n documents of about 150 bytes in
-// app.orders.
+// app.orders. The target has a restore user too, with the built-in
+// restore role, for extraction.
 func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mongodb.Engine, *mongo.Client) {
 	t.Helper()
 	ctx := context.Background()
@@ -57,6 +58,12 @@ func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mong
 		{Key: "pwd", Value: password}, {Key: "roles", Value: roles}}).Err(); err != nil {
 		t.Fatal(err)
 	}
+	_, _ = rand.Read(pw)
+	restorePassword := "restore-" + hex.EncodeToString(pw)
+	if err := admin.Database("admin").RunCommand(ctx, bson.D{{Key: "createUser", Value: "pentym_restore"},
+		{Key: "pwd", Value: restorePassword}, {Key: "roles", Value: bson.A{bson.D{{Key: "role", Value: "restore"}, {Key: "db", Value: "admin"}}}}}).Err(); err != nil {
+		t.Fatal(err)
+	}
 	orders := admin.Database("app").Collection("orders")
 	note := make([]byte, 64)
 	docs := make([]any, 0, 5000)
@@ -71,9 +78,13 @@ func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mong
 		}
 	}
 	ref, _ := secrets.ParseRef("env:MG_PW")
+	restoreRef, _ := secrets.ParseRef("env:MG_RESTORE_PW")
 	target := engine.Target{Name: "prod-mg", Config: config.Target{
 		Engine: "mongodb", URI: mg.TargetURI,
-		Credentials: config.Credentials{Backup: config.Credential{User: "pentym_backup", Password: ref}},
+		Credentials: config.Credentials{
+			Backup:  config.Credential{User: "pentym_backup", Password: ref},
+			Restore: config.Credential{User: "pentym_restore", Password: restoreRef},
+		},
 	}}
 	var dirs []string
 	if d := os.Getenv("PENTYM_TEST_MONGODB_BIN"); d != "" {
@@ -81,8 +92,11 @@ func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mong
 	}
 	eng := &mongodb.Engine{
 		Resolver: secrets.Resolver{Getenv: func(k string) string {
-			if k == "MG_PW" {
+			switch k {
+			case "MG_PW":
 				return password
+			case "MG_RESTORE_PW":
+				return restorePassword
 			}
 			return ""
 		}},

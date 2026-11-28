@@ -22,7 +22,7 @@ import (
 // restoreFlags are pentym restore's options.
 type restoreFlags struct {
 	at, xid, lsn, beforeEvent string
-	tables                    []string
+	tables, collections       []string
 	inPlace                   bool
 	mode, dataDir, slot       string
 }
@@ -32,19 +32,21 @@ func (a *app) restoreCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:   "restore <target>",
 		Short: "Restore a target to a point in time",
-		Long: "Restore a target to just before a point in time, and load the tables you lost back into production.\n\n" +
-			"pentym restores the snapshot taken before the point into a temporary side instance, replays the captured WAL " +
-			"up to just before the point, and copies only the tables named with --table into production: under a safe name, " +
-			"such as orders_recovered_20261122, so you can compare and copy rows back, or under their own name with --in-place " +
-			"when they no longer exist. Everything else in production is left as it is. The side instance is removed afterwards.\n\n" +
-			"--mode=rewind instead restores the whole cluster to the point into an empty directory, ready to replace " +
+		Long: "Restore a target to just before a point in time, and load the tables or collections you lost back into production.\n\n" +
+			"pentym restores the snapshot taken before the point into a temporary side instance, replays the captured WAL or oplog " +
+			"up to just before the point, and copies only the tables named with --table (Postgres) or the collections named with " +
+			"--collection (MongoDB) into production: under a safe name, such as orders_recovered_20261122, so you can compare and " +
+			"copy rows back, or under their own name with --in-place when they no longer exist. Everything else in production is " +
+			"left as it is. The side instance is removed afterwards.\n\n" +
+			"--mode=rewind instead restores the whole cluster or replica set to the point into an empty directory, ready to replace " +
 			"production's data directory; pentym never stops or overwrites production itself.\n\n" +
 			"It reads only the repository, never needs the agent, and unlocks the repository with a full key slot. " +
-			"Tables are loaded with the target's restore role (credentials.restore).",
+			"Tables and collections are loaded with the target's restore credential (credentials.restore).",
 		Example: example(
 			"Restore the orders table to just before transaction 8812", "pentym restore prod-pg --xid 8812 --table orders",
 			"Restore two tables to a time, in place", `pentym restore prod-pg --at "2026-11-22 14:03" --table orders --table billing.invoices --in-place`,
 			"Restore to just before a WAL position", "pentym restore prod-pg --lsn 0/3A00F128 --table orders",
+			"Restore a MongoDB collection to a time", `pentym restore prod-mg --at "2026-11-22 14:03:12" --collection shop.orders`,
 			"Rewind the whole cluster into a new directory (destructive once swapped in)", "pentym restore prod-pg --at 2026-11-22T14:03:00+01:00 --mode=rewind --data-dir /srv/pg-rewound"),
 		Args: args("<target>"),
 		RunE: func(cmd *cobra.Command, argv []string) error { return a.runRestore(cmd, argv[0], f) },
@@ -54,10 +56,11 @@ func (a *app) restoreCommand() *cobra.Command {
 	fl.StringVar(&f.xid, "xid", "", "restore to just before this transaction (Postgres)")
 	fl.StringVar(&f.lsn, "lsn", "", "restore to just before this WAL position, such as 0/3A00F128 (Postgres)")
 	fl.StringVar(&f.beforeEvent, "before-event", "", "restore to just before this event (see pentym events)")
-	fl.StringArrayVar(&f.tables, "table", nil, "a table to load into production, such as orders or billing.invoices; repeat for more")
-	fl.BoolVar(&f.inPlace, "in-place", false, "load the tables under their own names; they must no longer exist")
-	fl.StringVar(&f.mode, "mode", "", "rewind: restore the whole cluster into --data-dir instead of loading tables (destructive once swapped in)")
-	fl.StringVar(&f.dataDir, "data-dir", "", "with --mode=rewind: an empty directory to write the rewound cluster into")
+	fl.StringArrayVar(&f.tables, "table", nil, "a table to load into production, such as orders or billing.invoices; repeat for more (Postgres)")
+	fl.StringArrayVar(&f.collections, "collection", nil, "a collection to load into production, with its database, such as shop.orders; repeat for more (MongoDB)")
+	fl.BoolVar(&f.inPlace, "in-place", false, "load the tables or collections under their own names; they must no longer exist")
+	fl.StringVar(&f.mode, "mode", "", "rewind: restore the whole cluster or replica set into --data-dir instead of loading objects (destructive once swapped in)")
+	fl.StringVar(&f.dataDir, "data-dir", "", "with --mode=rewind: an empty directory to write the rewound data into")
 	addSlotFlag(c, &f.slot)
 	return c
 }
@@ -106,6 +109,30 @@ func (a *app) point(cmd *cobra.Command, f restoreFlags) (engine.Point, error) {
 	return engine.Point{Before: engine.Position(f.lsn)}, nil
 }
 
+// restoreObjects checks the restore point and the objects named against
+// the target's engine, and returns the objects to load: tables for
+// Postgres, collections for MongoDB.
+func restoreObjects(cmd *cobra.Command, eng string, f restoreFlags, rewind bool) ([]string, error) {
+	if eng == "mongodb" {
+		switch {
+		case f.xid != "" || f.lsn != "":
+			return nil, newUsageError(cmd, "--xid and --lsn are for Postgres targets; restore a MongoDB target to a time with --at")
+		case len(f.tables) > 0:
+			return nil, newUsageError(cmd, "--table is for Postgres targets; name MongoDB collections with --collection, such as --collection shop.orders")
+		case !rewind && len(f.collections) == 0:
+			return nil, newUsageError(cmd, "name the collections to load into production with --collection, such as --collection shop.orders")
+		}
+		return f.collections, nil
+	}
+	switch {
+	case len(f.collections) > 0:
+		return nil, newUsageError(cmd, "--collection is for MongoDB targets; name Postgres tables with --table, such as --table orders")
+	case !rewind && len(f.tables) == 0:
+		return nil, newUsageError(cmd, "name the tables to load into production with --table, such as --table orders")
+	}
+	return f.tables, nil
+}
+
 // restoreReport is what a restore reports in --json.
 type restoreReport struct {
 	Target          string              `json:"target"`
@@ -113,16 +140,25 @@ type restoreReport struct {
 	ReachedPosition string              `json:"reached_position,omitempty"`
 	ReachedTime     time.Time           `json:"reached_time,omitzero"`
 	Tables          []restoredTable     `json:"tables,omitempty"`
+	Collections     []restoredColl      `json:"collections,omitempty"`
 	SkippedFKs      []skippedForeignKey `json:"skipped_foreign_keys,omitempty"`
 	Rewound         *rewoundCluster     `json:"rewound,omitempty"`
 	DurationSeconds float64             `json:"duration_seconds"`
 	RunID           string              `json:"run_id"`
+	// engine chooses the wording of the rewind steps.
+	engine string
 }
 
 type restoredTable struct {
 	Source string `json:"source"`
 	Name   string `json:"name"`
 	Rows   int64  `json:"rows"`
+}
+
+type restoredColl struct {
+	Source    string `json:"source"`
+	Name      string `json:"name"`
+	Documents int64  `json:"documents"`
 }
 
 type skippedForeignKey struct {
@@ -153,12 +189,10 @@ func (a *app) runRestore(cmd *cobra.Command, name string, f restoreFlags) error 
 	switch {
 	case rewind && f.dataDir == "":
 		return newUsageError(cmd, "--mode=rewind needs --data-dir, an empty directory to write the rewound cluster into")
-	case rewind && (len(f.tables) > 0 || f.inPlace):
-		return newUsageError(cmd, "--mode=rewind restores the whole cluster; it takes no --table or --in-place")
+	case rewind && (len(f.tables) > 0 || len(f.collections) > 0 || f.inPlace):
+		return newUsageError(cmd, "--mode=rewind restores the whole cluster; it takes no --table, --collection or --in-place")
 	case !rewind && f.dataDir != "":
 		return newUsageError(cmd, "--data-dir is for --mode=rewind")
-	case !rewind && len(f.tables) == 0:
-		return newUsageError(cmd, "name the tables to load into production with --table, such as --table orders")
 	}
 	cfg, r, err := a.openRepo(ctx)
 	if err != nil {
@@ -168,9 +202,9 @@ func (a *app) runRestore(cmd *cobra.Command, name string, f restoreFlags) error 
 	if err != nil {
 		return err
 	}
-	if t.Engine != "postgres" {
-		return &msg.Error{Code: msg.ExitNotImplemented, Message: msg.Message{Level: msg.LevelFailed, Target: name,
-			Fact: "point-in-time restores of " + t.Engine + " are not implemented in this build", Next: "pentym --help"}}
+	objects, err := restoreObjects(cmd, t.Engine, f, rewind)
+	if err != nil {
+		return err
 	}
 	eng, err := a.newEngine(cfg, t)
 	if err != nil {
@@ -213,7 +247,7 @@ func (a *app) runRestore(cmd *cobra.Command, name string, f restoreFlags) error 
 	} else {
 		cred = t.Credentials.Restore.Password
 		loc := a.location()
-		o.Extract = &engine.ExtractRequest{Objects: f.tables, InPlace: f.inPlace}
+		o.Extract = &engine.ExtractRequest{Objects: objects, InPlace: f.inPlace}
 		o.Suffix = func(at time.Time) string { return "_recovered_" + at.In(loc).Format("20060102") }
 	}
 	o.Credential = cred
@@ -222,13 +256,17 @@ func (a *app) runRestore(cmd *cobra.Command, name string, f restoreFlags) error 
 	if err != nil {
 		return err
 	}
-	rep := restoreReport{Target: name, Snapshot: res.Snapshot.ID, DurationSeconds: res.Duration.Seconds(), RunID: res.RunID}
+	rep := restoreReport{Target: name, Snapshot: res.Snapshot.ID, DurationSeconds: res.Duration.Seconds(), RunID: res.RunID, engine: t.Engine}
 	if res.Reached != nil {
 		rep.ReachedPosition, rep.ReachedTime = string(res.Reached.Position), res.Reached.Time.UTC()
 	}
 	if ex := res.Extracted; ex != nil {
 		for _, o := range ex.Objects {
-			rep.Tables = append(rep.Tables, restoredTable{Source: o.Source, Name: o.Name, Rows: o.Rows})
+			if t.Engine == "mongodb" {
+				rep.Collections = append(rep.Collections, restoredColl{Source: o.Source, Name: o.Name, Documents: o.Rows})
+			} else {
+				rep.Tables = append(rep.Tables, restoredTable{Source: o.Source, Name: o.Name, Rows: o.Rows})
+			}
 		}
 		for _, s := range ex.SkippedForeignKeys {
 			rep.SkippedFKs = append(rep.SkippedFKs, skippedForeignKey{Table: s.Table, Name: s.Name, References: s.References, Statement: s.Statement})
@@ -267,13 +305,31 @@ func (a *app) printRestore(rep restoreReport, p engine.Point) {
 		a.printer.Message(msg.Message{Level: msg.LevelOK, Target: rep.Target,
 			Fact: fmt.Sprintf("%s: %d %s, as %s", what, t.Rows, pluralRows(t.Rows), as)})
 	}
+	for _, c := range rep.Collections {
+		what := "restored " + c.Source
+		if c.Name != c.Source {
+			what += " as " + c.Name
+		}
+		a.printer.Message(msg.Message{Level: msg.LevelOK, Target: rep.Target,
+			Fact: fmt.Sprintf("%s: %d %s, as %s", what, c.Documents, pluralDocs(c.Documents), as)})
+	}
 	for _, s := range rep.SkippedFKs {
 		a.printer.Message(msg.Message{Level: msg.LevelWarning, Target: rep.Target,
 			Fact:   "left out foreign key " + s.Name + " of " + s.Table + ", which refers to " + s.References + ", a table that was not restored",
 			Impact: "the restored rows are not checked against " + s.References,
 			Next:   s.Statement})
 	}
-	if rep.Rewound != nil {
+	if rep.Rewound != nil && rep.engine == "mongodb" {
+		a.printer.Message(msg.Message{Level: msg.LevelOK, Target: rep.Target,
+			Fact: "rewound the whole replica set to " + as + " into " + rep.Rewound.DataDir})
+		a.printer.Message(msg.Message{Level: msg.LevelWarning, Target: rep.Target,
+			Fact: "production is unchanged; " + rep.Rewound.DataDir + " is the data directory of a standalone server. To replace the replica set " +
+				"with it: stop every member, put it in place of one member's dbPath (owned by mongod's user), start that member with its " +
+				"usual --replSet and run rs.initiate() on it, then empty the other members' dbPath and add them back with rs.add(), " +
+				"so they copy it by initial sync",
+			Impact: "changes made after the point are lost",
+			Next:   "pentym backup " + rep.Target + ", once the replica set runs, so recovery starts again from the rewound data"})
+	} else if rep.Rewound != nil {
 		a.printer.Message(msg.Message{Level: msg.LevelOK, Target: rep.Target,
 			Fact: "rewound the whole cluster to " + as + " into " + rep.Rewound.DataDir})
 		a.printer.Message(msg.Message{Level: msg.LevelWarning, Target: rep.Target,
@@ -286,6 +342,9 @@ func (a *app) printRestore(rep restoreReport, p engine.Point) {
 	for _, t := range rep.Tables {
 		_, _ = fmt.Fprintln(a.printer.Stdout, t.Name)
 	}
+	for _, c := range rep.Collections {
+		_, _ = fmt.Fprintln(a.printer.Stdout, c.Name)
+	}
 	if rep.Rewound != nil {
 		_, _ = fmt.Fprintln(a.printer.Stdout, rep.Rewound.DataDir)
 	}
@@ -297,6 +356,13 @@ func (a *app) location() *time.Location {
 		return a.printer.Location
 	}
 	return time.Local
+}
+
+func pluralDocs(n int64) string {
+	if n == 1 {
+		return "document"
+	}
+	return "documents"
 }
 
 func pluralRows(n int64) string {

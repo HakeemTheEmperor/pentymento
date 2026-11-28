@@ -56,12 +56,24 @@ func fakeMongodump(mode string) {
 			log += ".replay"
 		}
 	}
-	if strings.HasPrefix(mode, "restore") && oplog == nil {
+	tool := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	if strings.HasPrefix(mode, "extract") {
+		// Both tools in one run: each keeps its own record.
+		log += "." + tool
+	}
+	if (strings.HasPrefix(mode, "restore") && oplog == nil) || (strings.HasPrefix(mode, "extract") && tool == "mongorestore") {
 		stdin, _ = io.ReadAll(os.Stdin)
 	}
 	b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": os.Environ(), "config": string(conf), "stdin": stdin, "oplog": oplog})
 	_ = os.WriteFile(log, b, 0o600) // #nosec G703 -- test fake
 	switch mode {
+	case "extract", "extract-fail":
+		if tool == "mongodump" {
+			_, _ = os.Stdout.Write(sampleArchive())
+		} else if mode == "extract-fail" {
+			fmt.Fprintln(os.Stderr, "Failed: app.orders_recovered: error creating indexes: not authorized")
+			os.Exit(1)
+		}
 	case "restore-fail":
 		fmt.Fprintln(os.Stderr, "Failed: app.orders: error restoring from archive: E11000 duplicate key")
 		os.Exit(1)
