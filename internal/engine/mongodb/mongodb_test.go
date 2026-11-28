@@ -46,13 +46,48 @@ func fakeMongodump(mode string) {
 			conf, _ = os.ReadFile(p) // #nosec G304 G703 -- test fake
 		}
 	}
-	var stdin []byte
-	if strings.HasPrefix(mode, "restore") {
+	var stdin, oplog []byte
+	log := os.Getenv("PENTYM_MONGODUMP_FAKE_LOG")
+	for _, a := range os.Args[1:] {
+		if dir, ok := strings.CutPrefix(a, "--dir="); ok {
+			// An oplog replay: keep the staged oplog, and the record apart
+			// from the archive restore's.
+			oplog, _ = os.ReadFile(filepath.Join(dir, oplogFile)) // #nosec G304 G703 -- test fake
+			log += ".replay"
+		}
+	}
+	tool := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
+	if strings.HasPrefix(mode, "extract") {
+		// Both tools, once per collection: each call keeps its own record,
+		// named by the tool and the collection.
+		log += "." + tool
+		for _, a := range os.Args[1:] {
+			for _, p := range []string{"--collection=", "--nsFrom="} {
+				if v, ok := strings.CutPrefix(a, p); ok {
+					log += "." + v
+				}
+			}
+		}
+	}
+	if tool == "mongodump" && !mongodumpTakes(os.Args[1:]) {
+		// As the real tool does with an option it does not have.
+		fmt.Fprintln(os.Stderr, "error parsing command line options: unknown option")
+		fmt.Fprintln(os.Stderr, "try 'mongodump --help' for more information")
+		os.Exit(3)
+	}
+	if (strings.HasPrefix(mode, "restore") && oplog == nil) || (strings.HasPrefix(mode, "extract") && tool == "mongorestore") {
 		stdin, _ = io.ReadAll(os.Stdin)
 	}
-	b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": os.Environ(), "config": string(conf), "stdin": stdin})
-	_ = os.WriteFile(os.Getenv("PENTYM_MONGODUMP_FAKE_LOG"), b, 0o600) // #nosec G703 -- test fake
+	b, _ := json.Marshal(map[string]any{"args": os.Args[1:], "env": os.Environ(), "config": string(conf), "stdin": stdin, "oplog": oplog})
+	_ = os.WriteFile(log, b, 0o600) // #nosec G703 -- test fake
 	switch mode {
+	case "extract", "extract-fail":
+		if tool == "mongodump" {
+			_, _ = os.Stdout.Write(sampleArchive())
+		} else if mode == "extract-fail" {
+			fmt.Fprintln(os.Stderr, "Failed: app.orders_recovered: error creating indexes: not authorized")
+			os.Exit(1)
+		}
 	case "restore-fail":
 		fmt.Fprintln(os.Stderr, "Failed: app.orders: error restoring from archive: E11000 duplicate key")
 		os.Exit(1)
@@ -70,6 +105,26 @@ func fakeMongodump(mode string) {
 		fmt.Fprintln(os.Stderr, "Failed: error writing data for collection `app.orders` to disk: connection reset")
 		os.Exit(1)
 	}
+}
+
+// mongodumpOptions are the mongodump options pentym uses, all of which
+// MongoDB Database Tools 100.x has. It has no --nsInclude: that is
+// mongorestore's.
+var mongodumpOptions = []string{"--version", "--uri=", "--username=", "--config=", "--archive", "--oplog", "--db=", "--collection="}
+
+func mongodumpTakes(args []string) bool {
+	for _, a := range args {
+		known := false
+		for _, o := range mongodumpOptions {
+			if a == o || strings.HasSuffix(o, "=") && strings.HasPrefix(a, o) {
+				known = true
+			}
+		}
+		if !known {
+			return false
+		}
+	}
+	return true
 }
 
 // memSink keeps each archive in memory, in order.
@@ -128,6 +183,8 @@ type fakeRecord struct {
 	Env    []string `json:"env"`
 	Config string   `json:"config"`
 	Stdin  []byte   `json:"stdin"`
+	// Oplog is the oplog.bson an oplog replay was given.
+	Oplog []byte `json:"oplog"`
 }
 
 func readRecord(t *testing.T, log string) fakeRecord {

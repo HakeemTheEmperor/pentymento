@@ -742,3 +742,54 @@ func TestConcurrentExclusive(t *testing.T) {
 		}
 	}
 }
+
+// slowRead advances a clock during the first Get it serves, modelling a
+// read that takes a long time.
+type slowRead struct {
+	backend.Backend
+	clock *fakeClock
+	delay time.Duration
+	once  sync.Once
+}
+
+func (s *slowRead) Get(ctx context.Context, k string, rng *backend.Range) (io.ReadCloser, error) {
+	rc, err := s.Backend.Get(ctx, k, rng)
+	s.once.Do(func() { s.clock.advance(s.delay) })
+	return rc, err
+}
+
+// TestLeaseCountsFromTheRead: a candidate counts the lease length from when
+// it read the holder's record, not from when its check began, which can be
+// before the record was written. A slow read must not bring takeover
+// forward.
+func TestLeaseCountsFromTheRead(t *testing.T) {
+	be, _ := newBackend(t)
+	hc := &fakeClock{t: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+	holder := NewLease(be, "0123456789abcdef", Holder{User: "pentym", Host: "holder"}, hc, DefaultLeaseTimings)
+	if err := holder.Tick(ctx); err != nil || !holder.MayCapture() {
+		t.Fatalf("the holder did not acquire: %v", err)
+	}
+	// The holder dies now; the candidate's first read takes 20 s.
+	cc := &fakeClock{t: time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)}
+	const read = 20 * time.Second
+	cand := NewLease(&slowRead{Backend: be, clock: cc, delay: read}, "0123456789abcdef", Holder{User: "pentym", Host: "candidate"}, cc, DefaultLeaseTimings)
+	if err := cand.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// LeaseLength after the check began, but not after the read.
+	cc.advance(LeaseLength - read + time.Second)
+	if err := cand.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cand.MayCapture() {
+		t.Fatal("the candidate took over counting from before its read")
+	}
+	// LeaseLength after the read.
+	cc.advance(read)
+	if err := cand.Tick(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !cand.MayCapture() || cand.Generation() != 2 {
+		t.Errorf("no takeover a lease length after the read: generation %d", cand.Generation())
+	}
+}

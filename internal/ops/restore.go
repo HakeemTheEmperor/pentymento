@@ -133,12 +133,7 @@ func (o *Restore) Run(ctx context.Context) (res *RestoreResult, err error) {
 		var segSize uint64
 		var s *repo.Snapshot
 		if o.Point != (engine.Point{}) {
-			plan, err := o.plan(ctx, tid)
-			if err != nil {
-				return err
-			}
-			s, segSize = &plan.Snapshot, plan.SegmentSize
-			if logs, err = newWALSource(ctx, o.Repo, tid, plan); err != nil {
+			if s, logs, segSize, err = o.plan(ctx, tid); err != nil {
 				return err
 			}
 		} else if s, err = o.pick(ctx, tid); err != nil {
@@ -169,7 +164,7 @@ func (o *Restore) Run(ctx context.Context) (res *RestoreResult, err error) {
 				Timeline: s.Timeline, Inventory: s.Inventory, WALSegmentSize: int64(segSize), // #nosec G115 -- at most 1 GiB
 			},
 			Logs: logs, Point: o.Point,
-			DataDir: res.DataDir,
+			DataDir: res.DataDir, WorkDir: o.WorkDir,
 		}
 		startFn := func(ctx context.Context, version, dataDir string) (instance.Instance, error) {
 			return o.Instances.Start(ctx, instance.Spec{Engine: o.Engine.Name(), Version: version, DataDir: dataDir, RunID: job.RunID})
@@ -229,34 +224,56 @@ func emptyDir(dir string) error {
 	return os.Chmod(dir, 0o700) // #nosec G302 -- a data directory: Postgres needs 0700
 }
 
-// plan chooses the anchor snapshot and the log to replay to o.Point.
-func (o *Restore) plan(ctx context.Context, tid string) (*WALPlan, error) {
-	if o.Engine.Name() != "postgres" {
-		return nil, fmt.Errorf("restoring %s to a point: %w", o.Engine.Name(), errors.ErrUnsupported)
+// plan chooses the anchor snapshot and the log to replay to o.Point: for
+// Postgres the WAL, with the segment size it is cut in; for MongoDB the
+// oplog batches.
+func (o *Restore) plan(ctx context.Context, tid string) (*repo.Snapshot, engine.LogSource, uint64, error) {
+	name := o.Engine.Name()
+	if name != "postgres" && name != "mongodb" {
+		return nil, nil, 0, fmt.Errorf("restoring %s to a point: %w", name, errors.ErrUnsupported)
 	}
 	all, err := o.Repo.Snapshots(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	var snaps []repo.Snapshot
 	for _, s := range all {
-		if s.Target == tid && s.Engine == o.Engine.Name() {
+		if s.Target == tid && s.Engine == name {
 			snaps = append(snaps, s)
 		}
 	}
-	segs, err := o.Repo.WALSegments(ctx, tid)
-	if err != nil {
-		return nil, err
-	}
 	gaps, err := o.Repo.Gaps(ctx, tid)
 	if err != nil {
-		return nil, err
+		return nil, nil, 0, err
 	}
 	when := o.When
 	if when == nil {
 		when = func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 	}
-	return PlanPostgres(o.Target.Name, snaps, segs, gaps, o.Point, when)
+	if name == "mongodb" {
+		batches, err := o.Repo.OplogBatches(ctx, tid)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		plan, err := PlanMongo(o.Target.Name, snaps, batches, gaps, o.Point, when)
+		if err != nil {
+			return nil, nil, 0, err
+		}
+		return &plan.Snapshot, newOplogSource(o.Repo, plan), 0, nil
+	}
+	segs, err := o.Repo.WALSegments(ctx, tid)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	plan, err := PlanPostgres(o.Target.Name, snaps, segs, gaps, o.Point, when)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	logs, err := newWALSource(ctx, o.Repo, tid, plan)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	return &plan.Snapshot, logs, plan.SegmentSize, nil
 }
 
 // pick returns the chosen snapshot, or the target's newest.

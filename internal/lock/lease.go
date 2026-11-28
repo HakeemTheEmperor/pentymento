@@ -200,7 +200,11 @@ func (l *Lease) watch(ctx context.Context, now time.Time) error {
 		return l.acquire(ctx, now, gen+1)
 	}
 	if key != l.obsKey || rec.Seq != l.obsSeq || rec.State != l.obsState {
-		l.obsKey, l.obsSeq, l.obsState, l.obsSince = key, rec.Seq, rec.State, now
+		// Count from when the record was seen: after the read, not when the
+		// tick began, which can be before the record was written. A
+		// candidate errs late, as a holder errs early by counting from
+		// before its write.
+		l.obsKey, l.obsSeq, l.obsState, l.obsSince = key, rec.Seq, rec.State, l.clock.Now()
 		return nil
 	}
 	if now.Sub(l.obsSince) >= l.timings.Length {

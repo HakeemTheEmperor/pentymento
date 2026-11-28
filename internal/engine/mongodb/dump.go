@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
@@ -52,6 +53,32 @@ func (e *Engine) BaseBackup(ctx context.Context, t engine.Target, sink engine.Ar
 	return bb, nil
 }
 
+// targetCmd prepares a database tool to connect to the target as a user:
+// the target's uri, the user, and the password in a --config file, never
+// in the arguments. done clears the password once the tool has run.
+func (e *Engine) targetCmd(ctx context.Context, tool, bin string, t engine.Target, cred config.Credential) (cmd *toolrun.Cmd, done func(), err error) {
+	cmd = &toolrun.Cmd{Tool: tool, Path: bin, RunID: e.RunID, Args: []string{"--uri=" + targetURI(t.Config)}}
+	if cred.User != "" {
+		cmd.Args = append(cmd.Args, "--username="+cred.User)
+	}
+	pw, err := e.password(ctx, t.Name, cred)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !pw.IsEmpty() {
+		conf := toolrun.MongoConfig(pw)
+		f, err := toolrun.WriteSecretFile(e.Runner.SecretDir, ".yaml", conf)
+		conf.Clear()
+		if err != nil {
+			pw.Clear()
+			return nil, nil, err
+		}
+		cmd.Args = append(cmd.Args, "--config="+f.Path)
+		cmd.Files, cmd.Secrets = []*toolrun.SecretFile{f}, []secrets.Secret{pw}
+	}
+	return cmd, pw.Clear, nil
+}
+
 // mongodump runs mongodump --archive to stdout into sink, reading the
 // archive as it passes to check it and find the oplog's span. The
 // password goes in a --config file, never in the arguments; compression
@@ -65,25 +92,11 @@ func (e *Engine) mongodump(ctx context.Context, t engine.Target, sink engine.Arc
 	if err != nil {
 		return nil, err
 	}
-	cmd := &toolrun.Cmd{Tool: "mongodump", Path: bin, RunID: e.RunID, Args: []string{"--uri=" + targetURI(t.Config)}}
-	if cred.User != "" {
-		cmd.Args = append(cmd.Args, "--username="+cred.User)
-	}
-	pw, err := e.password(ctx, t.Name, cred)
+	cmd, clearPW, err := e.targetCmd(ctx, "mongodump", bin, t, cred)
 	if err != nil {
 		return nil, err
 	}
-	defer pw.Clear()
-	if !pw.IsEmpty() {
-		conf := toolrun.MongoConfig(pw)
-		f, err := toolrun.WriteSecretFile(e.Runner.SecretDir, ".yaml", conf)
-		conf.Clear()
-		if err != nil {
-			return nil, err
-		}
-		cmd.Args = append(cmd.Args, "--config="+f.Path)
-		cmd.Files, cmd.Secrets = []*toolrun.SecretFile{f}, []secrets.Secret{pw}
-	}
+	defer clearPW()
 	cmd.Args = append(cmd.Args, "--archive")
 	if oplog {
 		cmd.Args = append(cmd.Args, "--oplog")

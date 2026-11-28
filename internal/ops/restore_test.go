@@ -6,6 +6,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -348,5 +349,96 @@ func TestRestoreRewind(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "PG_VERSION")); err != nil {
 		t.Error("a refused rewind touched the directory")
+	}
+}
+
+// oplogEngine is a MongoDB fake: its snapshots end at an oplog position,
+// and its Restore reads the oplog the plan gives it.
+type oplogEngine struct {
+	*restoreEngine
+	req  engine.RestoreRequest
+	read []string
+}
+
+func (*oplogEngine) Name() string { return "mongodb" }
+
+func (e *oplogEngine) BaseBackup(ctx context.Context, t engine.Target, sink engine.ArchiveSink) (*engine.BaseBackup, error) {
+	bb, err := e.fakeEngine.BaseBackup(ctx, t, sink)
+	if err != nil {
+		return nil, err
+	}
+	bb.EngineVersion, bb.Method, bb.Timeline = "8.0.4", "mongodump", ""
+	bb.Start, bb.End = "4000000100:1", "4000000105:1"
+	return bb, nil
+}
+
+func (e *oplogEngine) Restore(ctx context.Context, req engine.RestoreRequest, start engine.StartFunc) (instance.Instance, *engine.Reached, error) {
+	e.req = req
+	names, err := req.Logs.Names(ctx, req.Backup.End, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, n := range names {
+		data, err := req.Logs.Segment(ctx, n)
+		if err != nil {
+			return nil, nil, err
+		}
+		e.read = append(e.read, n+"="+string(data))
+	}
+	if _, err := req.Logs.Segment(ctx, "elsewhere"); err == nil {
+		return nil, nil, errors.New("the log source served a batch outside the plan")
+	}
+	return e.restoreEngine.Restore(ctx, req, start)
+}
+
+// TestRestoreOplogPoint: a MongoDB restore to a time is planned from the
+// stored oplog batches, which reach the engine with a work directory to
+// stage them in; a time outside them is refused before anything starts.
+func TestRestoreOplogPoint(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	e := &oplogEngine{restoreEngine: &restoreEngine{fakeEngine: &fakeEngine{baseSize: 1 << 20, seed: 1}, be: f.be}}
+	b, err := f.backup(e).Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := f.admin(t)
+	tid := b.Snapshot.Target
+	for _, bt := range [][2]uint32{{4000000100, 4000000110}, {4000000111, 4000000300}, {4000000400, 4000000500}} {
+		data := fmt.Sprintf("entries %d-%d", bt[0], bt[1])
+		if err := r.PutOplogBatch(ctx, tid, repo.OplogTS{T: bt[0], I: 1}, repo.OplogTS{T: bt[1], I: 1}, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	work := filepath.Join(t.TempDir(), "work")
+	st := &fakeStarter{}
+	o := f.restore(t, e, st, work)
+	o.Point = engine.Point{Time: time.Unix(4000000200, 0)}
+	res, err := o.Run(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Close(ctx) }()
+	// The batch after the time's second comes too: it may hold entries
+	// written before the time.
+	want := []string{"4000000100.0000000001-4000000110.0000000001=entries 4000000100-4000000110",
+		"4000000111.0000000001-4000000300.0000000001=entries 4000000111-4000000300",
+		"4000000400.0000000001-4000000500.0000000001=entries 4000000400-4000000500"}
+	if strings.Join(e.read, "|") != strings.Join(want, "|") {
+		t.Errorf("read %q", e.read)
+	}
+	if e.req.WorkDir != work || e.req.Point != o.Point || e.req.Backup.End != "4000000105:1" || res.Snapshot.ID != b.Snapshot.ID {
+		t.Errorf("request %+v, snapshot %s", e.req, res.Snapshot.ID)
+	}
+	// A time past the newest stored entry is refused, naming what can be
+	// reached, before any instance starts.
+	o = f.restore(t, e, st, work)
+	o.Point = engine.Point{Time: time.Unix(4000000600, 0)}
+	o.When = func(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) }
+	starts := len(st.specs)
+	var me *msg.Error
+	if _, err := o.Run(ctx); !errors.As(err, &me) || me.Message.ID != IDUnreachable || len(st.specs) != starts ||
+		!strings.HasSuffix(me.Message.Next, " to 4000000500") {
+		t.Errorf("a time past the oplog = %v (started %d)", err, len(st.specs)-starts)
 	}
 }

@@ -33,6 +33,14 @@ import (
 // and an app database holding about 60 MB in one collection.
 func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine, *mongo.Client) {
 	t.Helper()
+	return mgServerWith(t, mg, 400000)
+}
+
+// mgServerWith is mgServer with n documents of about 150 bytes in
+// app.orders. The target has a restore user too, with the built-in
+// restore role, for extraction.
+func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mongodb.Engine, *mongo.Client) {
+	t.Helper()
 	ctx := context.Background()
 	admin, err := mongo.Connect(options.Client().ApplyURI(mg.URI))
 	if err != nil {
@@ -50,13 +58,19 @@ func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine,
 		{Key: "pwd", Value: password}, {Key: "roles", Value: roles}}).Err(); err != nil {
 		t.Fatal(err)
 	}
+	_, _ = rand.Read(pw)
+	restorePassword := "restore-" + hex.EncodeToString(pw)
+	if err := admin.Database("admin").RunCommand(ctx, bson.D{{Key: "createUser", Value: "pentym_restore"},
+		{Key: "pwd", Value: restorePassword}, {Key: "roles", Value: bson.A{bson.D{{Key: "role", Value: "restore"}, {Key: "db", Value: "admin"}}}}}).Err(); err != nil {
+		t.Fatal(err)
+	}
 	orders := admin.Database("app").Collection("orders")
 	note := make([]byte, 64)
 	docs := make([]any, 0, 5000)
-	for i := range 400000 {
+	for i := range n {
 		_, _ = rand.Read(note)
 		docs = append(docs, bson.D{{Key: "_id", Value: i}, {Key: "note", Value: hex.EncodeToString(note)}})
-		if len(docs) == cap(docs) {
+		if len(docs) == cap(docs) || i == n-1 {
 			if _, err := orders.InsertMany(ctx, docs); err != nil {
 				t.Fatal(err)
 			}
@@ -64,9 +78,13 @@ func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine,
 		}
 	}
 	ref, _ := secrets.ParseRef("env:MG_PW")
+	restoreRef, _ := secrets.ParseRef("env:MG_RESTORE_PW")
 	target := engine.Target{Name: "prod-mg", Config: config.Target{
 		Engine: "mongodb", URI: mg.TargetURI,
-		Credentials: config.Credentials{Backup: config.Credential{User: "pentym_backup", Password: ref}},
+		Credentials: config.Credentials{
+			Backup:  config.Credential{User: "pentym_backup", Password: ref},
+			Restore: config.Credential{User: "pentym_restore", Password: restoreRef},
+		},
 	}}
 	var dirs []string
 	if d := os.Getenv("PENTYM_TEST_MONGODB_BIN"); d != "" {
@@ -74,8 +92,11 @@ func mgServer(t *testing.T, mg *dbtest.MongoDB) (engine.Target, *mongodb.Engine,
 	}
 	eng := &mongodb.Engine{
 		Resolver: secrets.Resolver{Getenv: func(k string) string {
-			if k == "MG_PW" {
+			switch k {
+			case "MG_PW":
 				return password
+			case "MG_RESTORE_PW":
+				return restorePassword
 			}
 			return ""
 		}},

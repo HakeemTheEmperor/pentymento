@@ -31,16 +31,33 @@ type WALPlan struct {
 	SegmentSize uint64
 }
 
-// reachable is a stretch of time a restore can reach: from the end of a
-// snapshot to the newest WAL stored after it without a break.
-type reachable struct {
-	run        walRun
-	snaps      []repo.Snapshot
+// span is a stretch of time a restore can reach: from the end of a
+// snapshot to the newest log stored after it without a break. breakAfter
+// says why the log broke after it, when another span follows.
+type span struct {
 	from, to   time.Time
-	fromLSN    uint64
-	runEndLSN  uint64
 	breakAfter string
 }
+
+// spans lists the spans of what can be reached, for messages.
+func spans[T interface{ spanOf() span }](runs []T) []span {
+	out := make([]span, len(runs))
+	for i, r := range runs {
+		out[i] = r.spanOf()
+	}
+	return out
+}
+
+// reachable is a span of stored WAL with the snapshots it starts from.
+type reachable struct {
+	span
+	run       walRun
+	snaps     []repo.Snapshot
+	fromLSN   uint64
+	runEndLSN uint64
+}
+
+func (r reachable) spanOf() span { return r.span }
 
 func reachableRuns(l walLayout, snaps []repo.Snapshot) []reachable {
 	var out []reachable
@@ -54,7 +71,7 @@ func reachableRuns(l walLayout, snaps []repo.Snapshot) []reachable {
 		if to.Before(in[0].End) {
 			to = in[0].End
 		}
-		rr := reachable{run: r, snaps: in, from: in[0].End, to: to, fromLSN: uint64(el), runEndLSN: r.end}
+		rr := reachable{span: span{from: in[0].End, to: to}, run: r, snaps: in, fromLSN: uint64(el), runEndLSN: r.end}
 		if i+1 < len(l.runs) {
 			rr.breakAfter = l.runs[i+1].breakBefore
 		}
@@ -115,7 +132,7 @@ func PlanPostgres(target string, snaps []repo.Snapshot, segs []repo.WALSegment, 
 			break
 		}
 		if anchor == nil {
-			return nil, unreachable(target, describePoint(p, when), timeReason(runs, t, when), runs, when)
+			return nil, unreachable(target, describePoint(p, when), timeReason(spans(runs), t, when, "WAL"), spans(runs), when)
 		}
 	case p.XID != "":
 		r := runs[len(runs)-1]
@@ -139,7 +156,7 @@ func PlanPostgres(target string, snaps []repo.Snapshot, segs []repo.WALSegment, 
 			break
 		}
 		if anchor == nil {
-			return nil, unreachable(target, describePoint(p, when), lsnReason(runs, lsn), runs, when)
+			return nil, unreachable(target, describePoint(p, when), lsnReason(runs, lsn), spans(runs), when)
 		}
 	default:
 		return nil, errors.New("no restore point given")
@@ -198,8 +215,9 @@ func describePoint(p engine.Point, when func(time.Time) string) string {
 	return "WAL position " + string(p.Before)
 }
 
-// timeReason says why a time falls outside what can be reached.
-func timeReason(runs []reachable, t time.Time, when func(time.Time) string) string {
+// timeReason says why a time falls outside what can be reached; log
+// names the log, "WAL" or "oplog".
+func timeReason(runs []span, t time.Time, when func(time.Time) string, log string) string {
 	first, last := runs[0], runs[len(runs)-1]
 	switch {
 	case t.After(last.to):
@@ -209,10 +227,10 @@ func timeReason(runs []reachable, t time.Time, when func(time.Time) string) stri
 	}
 	for i := 0; i+1 < len(runs); i++ {
 		if t.After(runs[i].to) && t.Before(runs[i+1].from) {
-			return gapReason(runs[i], runs[i+1], when)
+			return gapReason(runs[i], runs[i+1], when, log)
 		}
 	}
-	return "no snapshot precedes it in the WAL that covers it"
+	return "no snapshot precedes it in the " + log + " that covers it"
 }
 
 // lsnReason says why an LSN falls outside what can be reached.
@@ -232,8 +250,8 @@ func lsnReason(runs []reachable, lsn uint64) string {
 	return "no snapshot precedes it in the WAL that covers it"
 }
 
-func gapReason(before, after reachable, when func(time.Time) string) string {
-	reason := "it falls in a gap in the captured WAL, between " + when(before.to) + " and " + when(after.from)
+func gapReason(before, after span, when func(time.Time) string, log string) string {
+	reason := "it falls in a gap in the captured " + log + ", between " + when(before.to) + " and " + when(after.from)
 	if before.breakAfter != "" {
 		reason += ": " + before.breakAfter
 	}
@@ -241,7 +259,7 @@ func gapReason(before, after reachable, when func(time.Time) string) string {
 }
 
 // unreachable refuses a restore point, listing what can be reached.
-func unreachable(target, point, reason string, runs []reachable, when func(time.Time) string) error {
+func unreachable(target, point, reason string, runs []span, when func(time.Time) string) error {
 	next := "pentym status"
 	if len(runs) > 0 {
 		var spans []string
