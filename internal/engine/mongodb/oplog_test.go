@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
@@ -192,5 +194,19 @@ func TestNoCheckpointNoGap(t *testing.T) {
 func TestStandaloneIsUnsupported(t *testing.T) {
 	if !errors.Is(errStandalone, errors.ErrUnsupported) {
 		t.Error("a standalone server's capture error is not ErrUnsupported, so the agent would treat it as a failure")
+	}
+}
+
+// TestPositionLost: the server's CappedPositionLost is recognized however
+// it is wrapped; other errors are not.
+func TestPositionLost(t *testing.T) {
+	lost := mongo.CommandError{Code: codeCappedPositionLost, Name: "CappedPositionLost", Message: "CollectionScan died due to position in capped collection being deleted"}
+	if !positionLost(lost) || !positionLost(fmt.Errorf("read the oplog: %w", lost)) {
+		t.Error("CappedPositionLost was not recognized")
+	}
+	for _, err := range []error{nil, errors.New("CappedPositionLost"), mongo.CommandError{Code: 13, Name: "Unauthorized"}} {
+		if positionLost(err) {
+			t.Errorf("positionLost(%v) = true", err)
+		}
 	}
 }

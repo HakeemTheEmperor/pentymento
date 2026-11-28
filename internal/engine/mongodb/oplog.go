@@ -38,9 +38,20 @@ const (
 	flushTimeout = 20 * time.Second
 )
 
-// codeCappedPositionLost is the server's error when the oplog rolled past
-// an open cursor's position.
+// codeCappedPositionLost is the server's error when the oplog was deleted
+// at the position a read stood on: it rolled past an open cursor, or the
+// server removed old entries in the background while a scan read them.
 const codeCappedPositionLost = 136
+
+// positionLost reports whether err is codeCappedPositionLost.
+func positionLost(err error) bool {
+	var se mongo.ServerError
+	return errors.As(err, &se) && se.HasErrorCode(codeCappedPositionLost)
+}
+
+// oplogEndTries bounds reading an end of the oplog while the server
+// deletes old entries under the read.
+const oplogEndTries = 5
 
 // OplogObserver receives oplog entries as they arrive, before they are
 // stored: the event detector (SDD 6.3) plugs in here. The entry is only
@@ -142,8 +153,17 @@ func oplogEnd(ctx context.Context, oplog *mongo.Collection, first bool) (bson.Ti
 	var e struct {
 		TS bson.Timestamp `bson:"ts"`
 	}
-	err := oplog.FindOne(ctx, bson.D{}, options.FindOne().
-		SetSort(bson.D{{Key: "$natural", Value: dir}}).SetProjection(bson.D{{Key: "ts", Value: 1}})).Decode(&e)
+	var err error
+	for range oplogEndTries {
+		// The oldest entry can be deleted while it is read, as the server
+		// removes rolled-over entries in the background: read the new
+		// oldest.
+		err = oplog.FindOne(ctx, bson.D{}, options.FindOne().
+			SetSort(bson.D{{Key: "$natural", Value: dir}}).SetProjection(bson.D{{Key: "ts", Value: 1}})).Decode(&e)
+		if !positionLost(err) {
+			break
+		}
+	}
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return e.TS, errors.New("the oplog is empty")
 	}
@@ -280,6 +300,12 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	cur, err := oplog.Find(ctx, bson.D{{Key: "ts", Value: bson.D{{Key: "$gte", Value: start}}}},
 		options.Find().SetCursorType(options.TailableAwait).SetMaxAwaitTime(awaitWake))
 	if err != nil {
+		if positionLost(err) {
+			// The oplog was deleted where the cursor started reading: it
+			// rolled past the checkpoint, and the server was still removing
+			// the old entries.
+			return fmt.Errorf("%w: the oplog rolled over at %s while capture opened it: %w", engine.ErrGap, describe(start), err)
+		}
 		return fmt.Errorf("open the oplog: %w", err)
 	}
 	defer func() { _ = cur.Close(context.WithoutCancel(ctx)) }()
@@ -316,8 +342,7 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 				return stop()
 			}
 			if err := cur.Err(); err != nil {
-				var se mongo.ServerError
-				if errors.As(err, &se) && se.HasErrorCode(codeCappedPositionLost) {
+				if positionLost(err) {
 					// The oplog rolled past the cursor: store what arrived,
 					// then report the gap.
 					if serr := store(ctx); serr != nil {
