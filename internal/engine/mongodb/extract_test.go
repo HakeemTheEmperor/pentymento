@@ -67,9 +67,10 @@ func restoreTarget(pw string) engine.Target {
 	}}
 }
 
-// TestDumpRestore: mongodump reads the collections from the side instance
-// as its superuser and is piped into mongorestore, which renames them into
-// production as the restore user; neither password is in an argument.
+// TestDumpRestore: for each collection, mongodump reads it from the side
+// instance as its superuser and is piped into mongorestore, which renames
+// it into production as the restore user; neither password is in an
+// argument. The fake mongodump refuses options the real one lacks.
 func TestDumpRestore(t *testing.T) {
 	canaries := leaktest.New(t, 2)
 	e, log := fakeEngine(t, "extract", map[string]string{"RESTORE_PW": string(canaries[1])})
@@ -81,22 +82,27 @@ func TestDumpRestore(t *testing.T) {
 	if err := e.dumpRestore(context.Background(), sc, restoreTarget("env:RESTORE_PW"), restoreTarget("env:RESTORE_PW").Config.Credentials.Restore, xs); err != nil {
 		t.Fatal(err)
 	}
-	dump, load := readRecord(t, log+".mongodump"), readRecord(t, log+".mongorestore")
-	if !slices.Equal(dump.Args[:2], []string{"--uri=mongodb://127.0.0.1:27999/?directConnection=true&authSource=admin", "--username=pentym"}) ||
-		!slices.Equal(dump.Args[3:], []string{"--archive", "--nsInclude=app.orders", "--nsInclude=app.users"}) {
-		t.Errorf("mongodump args = %q", dump.Args)
+	for _, x := range xs {
+		dump, load := readRecord(t, log+".mongodump."+x.src.coll), readRecord(t, log+".mongorestore."+x.src.String())
+		if !slices.Equal(dump.Args[:2], []string{"--uri=mongodb://127.0.0.1:27999/?directConnection=true&authSource=admin", "--username=pentym"}) ||
+			!slices.Equal(dump.Args[3:], []string{"--archive", "--db=app", "--collection=" + x.src.coll}) {
+			t.Errorf("mongodump args = %q", dump.Args)
+		}
+		want := []string{"--archive", "--stopOnError", "--nsInclude=" + x.src.String(), "--nsFrom=" + x.src.String(), "--nsTo=app." + x.dest}
+		if !slices.Equal(load.Args[:2], []string{"--uri=mongodb://db1:27017/?replicaSet=rs0", "--username=pentym_restore"}) ||
+			!strings.HasPrefix(load.Args[2], "--config=") || !slices.Equal(load.Args[3:], want) {
+			t.Errorf("mongorestore args = %q", load.Args)
+		}
+		if !bytes.Equal(load.Stdin, sampleArchive()) || load.Config != `password: "`+string(canaries[1])+`"`+"\n" || dump.Config != `password: "`+string(canaries[0])+`"`+"\n" {
+			t.Errorf("mongorestore read %d bytes; configs %q, %q", len(load.Stdin), dump.Config, load.Config)
+		}
+		leaktest.Scan(t, "tool arguments and environments", canaries,
+			strings.Join(dump.Args, " "), strings.Join(load.Args, " "), strings.Join(dump.Env, "\n"), strings.Join(load.Env, "\n"))
 	}
-	want := []string{"--archive", "--stopOnError", "--nsInclude=app.orders", "--nsInclude=app.users",
-		"--nsFrom=app.orders", "--nsTo=app.orders_recovered_20261122", "--nsFrom=app.users", "--nsTo=app.users_recovered_20261122_2"}
-	if !slices.Equal(load.Args[:2], []string{"--uri=mongodb://db1:27017/?replicaSet=rs0", "--username=pentym_restore"}) ||
-		!strings.HasPrefix(load.Args[2], "--config=") || !slices.Equal(load.Args[3:], want) {
-		t.Errorf("mongorestore args = %q", load.Args)
+	// An option mongodump lacks fails as the real tool does.
+	if mongodumpTakes([]string{"--archive", "--nsInclude=app.orders"}) || !mongodumpTakes([]string{"--archive", "--db=app", "--collection=orders"}) {
+		t.Error("the fake mongodump's options are wrong")
 	}
-	if !bytes.Equal(load.Stdin, sampleArchive()) || load.Config != `password: "`+string(canaries[1])+`"`+"\n" || dump.Config != `password: "`+string(canaries[0])+`"`+"\n" {
-		t.Errorf("mongorestore read %d bytes; configs %q, %q", len(load.Stdin), dump.Config, load.Config)
-	}
-	leaktest.Scan(t, "tool arguments and environments", canaries,
-		strings.Join(dump.Args, " "), strings.Join(load.Args, " "), strings.Join(dump.Env, "\n"), strings.Join(load.Env, "\n"))
 	if entries, _ := os.ReadDir(e.Runner.SecretDir); len(entries) != 0 {
 		t.Errorf("secret files left: %v", entries)
 	}

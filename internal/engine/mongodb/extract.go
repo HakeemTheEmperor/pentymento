@@ -87,10 +87,11 @@ type extraction struct {
 func (x extraction) to() namespace { return namespace{x.src.db, x.dest} }
 
 // Extract copies collections from a side instance into production (SDD
-// 6.4 step 6): mongodump --archive --nsInclude reads them from the side
-// instance and is piped straight into mongorestore --archive
-// --nsFrom/--nsTo against the target, as its restore user, so nothing is
-// written to disk. Each collection is loaded under a safe name, such as
+// 6.4 step 6): for each, mongodump --archive --db --collection reads it
+// from the side instance and is piped straight into mongorestore --archive
+// --nsInclude --nsFrom/--nsTo against the target, as its restore user, so
+// nothing is written to disk. (mongodump has no --nsInclude; it selects
+// one collection at a time.) Each collection is loaded under a safe name, such as
 // orders_recovered_20261122 (then _2, _3…), or under its own name with
 // InPlace, which it must no longer have in production. Indexes come
 // along. If loading fails, the collections it created are dropped again.
@@ -222,18 +223,23 @@ func chooseNames(ctx context.Context, prod *mongo.Client, t engine.Target, xs []
 	return nil
 }
 
-// dumpRestore pipes mongodump from the side instance into mongorestore
-// against production.
+// dumpRestore loads each collection in turn.
 func (e *Engine) dumpRestore(ctx context.Context, sc instance.Conn, t engine.Target, cred config.Credential, xs []*extraction) error {
-	dumpArgs := []string{"--archive"}
-	restoreArgs := []string{"--archive", "--stopOnError"}
 	for _, x := range xs {
-		dumpArgs = append(dumpArgs, "--nsInclude="+x.src.pattern())
-		restoreArgs = append(restoreArgs, "--nsInclude="+x.src.pattern())
+		if err := e.dumpRestoreOne(ctx, sc, t, cred, x); err != nil {
+			return fmt.Errorf("%s: %w", x.src, err)
+		}
 	}
-	for _, x := range xs {
-		restoreArgs = append(restoreArgs, "--nsFrom="+x.src.pattern(), "--nsTo="+x.to().pattern())
-	}
+	return nil
+}
+
+// dumpRestoreOne pipes mongodump of one collection from the side instance
+// into mongorestore against production, which renames it on the way in.
+// mongodump takes the names as they are; mongorestore takes patterns.
+func (e *Engine) dumpRestoreOne(ctx context.Context, sc instance.Conn, t engine.Target, cred config.Credential, x *extraction) error {
+	dumpArgs := []string{"--archive", "--db=" + x.src.db, "--collection=" + x.src.coll}
+	restoreArgs := []string{"--archive", "--stopOnError",
+		"--nsInclude=" + x.src.pattern(), "--nsFrom=" + x.src.pattern(), "--nsTo=" + x.to().pattern()}
 	dumpCmd, err := e.sideCmd("mongodump", sc, dumpArgs...)
 	if err != nil {
 		return err

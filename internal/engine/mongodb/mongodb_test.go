@@ -58,8 +58,22 @@ func fakeMongodump(mode string) {
 	}
 	tool := strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe")
 	if strings.HasPrefix(mode, "extract") {
-		// Both tools in one run: each keeps its own record.
+		// Both tools, once per collection: each call keeps its own record,
+		// named by the tool and the collection.
 		log += "." + tool
+		for _, a := range os.Args[1:] {
+			for _, p := range []string{"--collection=", "--nsFrom="} {
+				if v, ok := strings.CutPrefix(a, p); ok {
+					log += "." + v
+				}
+			}
+		}
+	}
+	if tool == "mongodump" && !mongodumpTakes(os.Args[1:]) {
+		// As the real tool does with an option it does not have.
+		fmt.Fprintln(os.Stderr, "error parsing command line options: unknown option")
+		fmt.Fprintln(os.Stderr, "try 'mongodump --help' for more information")
+		os.Exit(3)
 	}
 	if (strings.HasPrefix(mode, "restore") && oplog == nil) || (strings.HasPrefix(mode, "extract") && tool == "mongorestore") {
 		stdin, _ = io.ReadAll(os.Stdin)
@@ -91,6 +105,26 @@ func fakeMongodump(mode string) {
 		fmt.Fprintln(os.Stderr, "Failed: error writing data for collection `app.orders` to disk: connection reset")
 		os.Exit(1)
 	}
+}
+
+// mongodumpOptions are the mongodump options pentym uses, all of which
+// MongoDB Database Tools 100.x has. It has no --nsInclude: that is
+// mongorestore's.
+var mongodumpOptions = []string{"--version", "--uri=", "--username=", "--config=", "--archive", "--oplog", "--db=", "--collection="}
+
+func mongodumpTakes(args []string) bool {
+	for _, a := range args {
+		known := false
+		for _, o := range mongodumpOptions {
+			if a == o || strings.HasSuffix(o, "=") && strings.HasPrefix(a, o) {
+				known = true
+			}
+		}
+		if !known {
+			return false
+		}
+	}
+	return true
 }
 
 // memSink keeps each archive in memory, in order.
