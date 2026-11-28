@@ -14,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/HakeemTheEmperor/pentymento/internal/lock"
 )
 
 // The test binary doubles as an agent process when childEnv names a
@@ -180,12 +182,31 @@ func TestLeaseHandoverBetweenProcesses(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-a.exit //nolint:errcheck // killed: its exit error is expected
-	waitFor(t, "b to take over from the killed a", 10*time.Second, b.holding)
-	// The lease runs from a's last renewal, at most one renew interval
-	// before the kill, so b may take over that much early, never sooner.
-	if took, earliest := time.Since(killed), fastTimings.Length-fastTimings.Renew; took < earliest {
-		t.Errorf("b took over %s after a was killed, before the lease could expire (%s)", took, earliest)
+	// a's last renewal is final now. The lease is live for Length after
+	// it; the kill can come at any point of a renew interval, which is
+	// Renew rounded up to a's next check, plus the write, so the time from
+	// the kill to the takeover says little. The records say it all: each
+	// holds its writer's clock, taken before the write, on this one host.
+	r := openAs(t, dir, nil, "admin")
+	tid, err := r.TargetID("prod-pg")
+	if err != nil {
+		t.Fatal(err)
 	}
+	last, err := lock.ReadLease(context.Background(), r.Backend(), tid)
+	if err != nil || last == nil || last.Generation != 1 || last.Holder.Host != "a" {
+		t.Fatalf("a's last lease record = %+v, %v", last, err)
+	}
+	waitFor(t, "b to take over from the killed a", 10*time.Second, b.holding)
+	next, err := lock.ReadLease(context.Background(), r.Backend(), tid)
+	if err != nil || next == nil || next.Generation != 2 || next.Holder.Host != "b" {
+		t.Fatalf("b's lease record = %+v, %v", next, err)
+	}
+	// b counts from when it read a's last record, which was after a wrote
+	// it, so it takes over at least Length after a's last renewal.
+	if gap := next.Time.Sub(last.Time); gap < fastTimings.Length {
+		t.Errorf("b took over %s after a's last renewal, before the lease expired (%s)", gap, fastTimings.Length)
+	}
+	t.Logf("b took over %s after a was killed, %s after a's last renewal", time.Since(killed), next.Time.Sub(last.Time))
 	if !b.saw("held 2") {
 		t.Errorf("b holds a generation other than 2: %s", b.output())
 	}
