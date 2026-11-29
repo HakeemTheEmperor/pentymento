@@ -142,6 +142,21 @@ func TestPlanLSNAndXID(t *testing.T) {
 	if err != nil || plan.Snapshot.End != t0.Add(3*time.Hour) || names(plan.Segments) != "00000003,00000004,00000005,00000006,00000007,00000008,00000009p" {
 		t.Errorf("XID plan = %+v, %v", plan, err)
 	}
+	// The end (verify): the newest snapshot of the newest stretch, all the
+	// WAL from its start.
+	plan, err = PlanPostgres("prod-pg", snaps, segs, nil, engine.Point{End: true}, rfc)
+	if err != nil || plan.Snapshot.End != t0.Add(6*time.Hour) || names(plan.Segments) != "00000006,00000007,00000008,00000009p" {
+		t.Errorf("end plan = %+v, %v", plan, err)
+	}
+	// A snapshot outside the stored WAL has no log to replay to the end:
+	// verify then restores it alone.
+	m = unreachableMsg(t, func() error {
+		_, err := PlanPostgres("prod-pg", []repo.Snapshot{pgSnap(1)}, []repo.WALSegment{seg(3, 0)}, nil, engine.Point{End: true}, rfc)
+		return err
+	}())
+	if !strings.Contains(m.Fact, "cannot restore to the end of the stored WAL: no snapshot lies within the captured WAL") {
+		t.Errorf("the end, with no snapshot in the WAL: %+v", m)
+	}
 }
 
 func TestPlanNothing(t *testing.T) {

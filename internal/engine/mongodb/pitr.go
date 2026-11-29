@@ -67,6 +67,9 @@ func splitBatch(data []byte) ([]staged, error) {
 // stopsAt reports whether replay to p stops before e: e was written at
 // or after the point's time, or is the point's oplog entry or later.
 func stopsAt(p engine.Point, stop bson.Timestamp, e staged) bool {
+	if p.End {
+		return false // replay all of it
+	}
 	if !p.Time.IsZero() {
 		return !e.wall.Before(p.Time)
 	}

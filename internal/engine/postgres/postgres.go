@@ -4,24 +4,16 @@
 package postgres
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
-	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
 )
 
 // Versions are the supported Postgres major versions (PRD 6.1).
 var Versions = []string{"16", "17", "18"}
-
-// errNotYet is returned by the parts of the engine later chunks build.
-var errNotYet = fmt.Errorf("not implemented in this build: %w", errors.ErrUnsupported)
 
 // Engine is the Postgres engine (SDD 4.2).
 type Engine struct {
@@ -73,9 +65,4 @@ func (e *Engine) logger() *slog.Logger {
 		return e.Logger
 	}
 	return slog.New(slog.DiscardHandler)
-}
-
-// VerifyContents comes with verification.
-func (*Engine) VerifyContents(context.Context, instance.Instance, json.RawMessage) ([]engine.Finding, error) {
-	return nil, errNotYet
 }

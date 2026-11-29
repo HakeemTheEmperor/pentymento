@@ -91,6 +91,10 @@ func (a *app) runVerify(cmd *cobra.Command, name string, f *verifyFlags) error {
 	if _, err := a.unlock(ctx, cfg, r, repo.UnlockOptions{SlotID: f.slot, NeedFull: true}); err != nil {
 		return err
 	}
+	work, err := cfg.WorkDirPath()
+	if err != nil {
+		return err
+	}
 	progress, err := a.progress("verify "+name, 0)
 	if err != nil {
 		return err
@@ -99,7 +103,7 @@ func (a *app) runVerify(cmd *cobra.Command, name string, f *verifyFlags) error {
 	o := &ops.Verify{
 		Repo: r, Engine: eng, Target: engine.Target{Name: name, Config: t}, Preset: f.level,
 		SnapshotID: f.snapshot, TimeLimit: limit, Identity: repo.CurrentIdentity(), Credential: cfg.Repository.Key,
-		Telemetry: a.tel, OnBytes: progress.Add,
+		Telemetry: a.tel, OnBytes: progress.Add, Instances: a.starters(cfg, work), WorkDir: work,
 	}
 	res, err := o.Run(ctx)
 	progress.Done()

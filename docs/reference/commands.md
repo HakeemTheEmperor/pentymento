@@ -360,13 +360,16 @@ Proves that a target's latest snapshot, or `--snapshot <id>`, restores, at the l
 | --- | --- |
 | L0 repository integrity | `pentym check`, limited to the target: its objects exist, its index entries are consistent, and a sample of its packs and log segments (all of them in `deep`) decrypt and match their IDs. A key slot unlocked to get this far |
 | L1 reassembly | every stream of the snapshot is read back in full, each chunk checked against its ID, and is as long as recorded and the archive the engine wrote: Postgres base and tablespace archives read to their end, the base archive holding `PG_VERSION`, `backup_label` and `global/pg_control` (which Postgres sends last), and a backup manifest; a MongoDB mongodump archive parses with every namespace complete |
-| L2 to L5 | a side instance, the recovery point reached, its contents, and a random point: not in this build |
+| L2 boot | the snapshot is restored into a side instance, as `pentym restore` does, with all the WAL or oplog stored after it replayed, and the instance starts and takes queries. A snapshot with no log stored after it (no capture, or a MongoDB standalone server) is restored alone |
+| L3 recovery point | the side instance reached exactly where the stored log ends, which pentym reads from the log itself. Postgres: `pg_last_wal_replay_lsn()` is the end of the last complete WAL record, and `pg_last_xact_replay_timestamp()` the time of the last commit or abort in the last two stored segments, when they hold one. MongoDB: the last oplog entry applied is the last one stored, by timestamp and wall time. With no log after the snapshot, the snapshot's own end |
+| L4 contents | the side instance holds what the inventory recorded at backup time: every database, with its tables (Postgres), or collections and views (MongoDB), within 10% or 1, and its estimated rows or documents within 10% or 1,000, whichever is more (the log replayed since the backup moves them). Then `pg_amcheck` (heap and B-tree indexes, creating the `amcheck` extension in the side instance) or `validate` checks a random 10% of the tables or collections, at least one, or all of them in `deep` |
+| L5 random point | a restore to a random time in the target's point-in-time window (as `pentym status` shows it) works and stops before that time, which proves the log continuous there. A target with no window has nothing to test, and passes |
 
 | Preset | Levels |
 | --- | --- |
 | `quick` | L0 on a 5% sample, L1 |
-| `standard` (the default) | L0 on a 5% sample to L3, L4 on a sample |
-| `deep` | every level; L0 reads every pack and log segment |
+| `standard` (the default) | L0 on a 5% sample, L1 to L3, L4 on a 10% sample |
+| `deep` | every level; L0 reads every pack and log segment, L4 checks every table or collection |
 
 ```
 $ pentym verify prod-pg --level quick
@@ -377,6 +380,7 @@ L1     ✓ passed  41s   3 streams, 2147483648 bytes, reassembled and checked
 ```
 
 - Levels run in order, and a failed level ends the run. A failure exits with code 7 ([PTM-7005](../errors/PTM-7005.md)) and prints what failed.
+- L2 to L5 need what `pentym restore` needs: an instance provider (`instance_provider`: Docker, or the database's binaries in `tools`) and disk for a side instance the size of the database, in `work_dir`; Postgres also needs `pg_amcheck` of at least the server's version in `tools.postgres` or on PATH. The side instances are removed when the run ends, however it ends, and production is never touched. If this machine cannot start a side instance, or lacks a client tool, verify stops with the reason and records nothing: that says nothing about the snapshot.
 - **Verified.** Every run is recorded in the repository, passed or failed, and journaled; a passed run marks the snapshot verified, which retention relies on, and `pentym status` shows the last run. `pentym_verify_last_result{target, level}` is 1 after a pass and 0 after a failure, `level` being the preset.
 - `--time-limit` (default `6h`) fails the run once it takes longer. It reads only the repository, never production, and holds a shared lock so prune cannot remove what it reads. It needs a full key slot.
 - `--json` prints `target`, `snapshot`, `preset`, `passed`, `levels` (each with `level`, `passed`, `summary`, `problems` and `duration_seconds`) and `run_id`, and exits as above.

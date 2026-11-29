@@ -61,6 +61,7 @@ func TestPlanMongo(t *testing.T) {
 		{"a position", before(115), 105, "100-110,111-120"},
 		{"a position at a batch's start", before(121), 105, "100-110,111-120"},
 		{"a position after the later snapshot", before(151), 150, "121-200"},
+		{"the end", engine.Point{End: true}, 150, "121-200"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			plan, err := PlanMongo("prod-mg", snaps, batches, nil, tt.point, since)

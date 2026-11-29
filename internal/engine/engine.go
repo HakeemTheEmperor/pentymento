@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math/rand/v2"
 	"sort"
 	"sync"
 	"time"
@@ -204,6 +205,8 @@ type Point struct {
 	XID string
 	// Before restores to just before this position (an event's).
 	Before Position
+	// End replays all of the stored log after the snapshot, for verify.
+	End bool
 }
 
 // LogSource gives restore the stored log segments.
@@ -337,8 +340,47 @@ type Engine interface {
 	// Inventory summarizes a server's contents for the snapshot record.
 	Inventory(ctx context.Context, t Target) (json.RawMessage, error)
 	// VerifyContents checks a side instance's integrity (pg_amcheck,
-	// validate) and compares it with an inventory, for verify L4.
-	VerifyContents(ctx context.Context, inst instance.Instance, inventory json.RawMessage) ([]Finding, error)
+	// validate) and compares it with an inventory, for verify L4. A
+	// finding of LevelFailed fails it.
+	VerifyContents(ctx context.Context, inst instance.Instance, inventory json.RawMessage, opts ContentsOptions) ([]Finding, error)
+}
+
+// ContentsOptions choose how much of a side instance VerifyContents
+// checks.
+type ContentsOptions struct {
+	// Sample is the share of tables or collections whose integrity is
+	// checked, above 0 and at most 1 (all); at least one is.
+	Sample float64
+	// Rand picks the sample; nil picks at random.
+	Rand *rand.Rand
+}
+
+// Tolerances for comparing a side instance with the inventory recorded at
+// backup time (verify L4): the instance has replayed the log since, so
+// counts may have moved.
+const (
+	// ContentsTolerance is the share a count may differ by.
+	ContentsTolerance = 0.10
+	// ContentsSlack is how many rows or documents an estimate may differ
+	// by when that is more than ContentsTolerance of it.
+	ContentsSlack = 1000
+)
+
+// WithinTolerance reports whether got is close enough to want: within
+// ContentsTolerance of it, or slack, whichever is more.
+func WithinTolerance(got, want, slack int64) bool {
+	diff := got - want
+	if diff < 0 {
+		diff = -diff
+	}
+	return diff <= max(int64(float64(max(want, 0))*ContentsTolerance), slack)
+}
+
+// LogEnder is an engine that can tell, from the stored log alone, where
+// replaying all of it after a snapshot must reach, for verify L3: the
+// position and the time a side instance reports after replaying it.
+type LogEnder interface {
+	LogEnd(ctx context.Context, logs LogSource, backup BaseBackup) (*Reached, error)
 }
 
 // StreamChecker is an engine that can check a snapshot's streams without

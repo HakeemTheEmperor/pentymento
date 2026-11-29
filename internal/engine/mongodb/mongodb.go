@@ -4,14 +4,9 @@
 package mongodb
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
 	"log/slog"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
-	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
 )
@@ -25,9 +20,6 @@ const Method = "mongodump"
 // ArchiveName is the name of a MongoDB snapshot's one stream: the
 // mongodump archive.
 const ArchiveName = "mongodump.archive"
-
-// errNotYet is returned by the parts of the engine later chunks build.
-var errNotYet = fmt.Errorf("not implemented in this build: %w", errors.ErrUnsupported)
 
 // Engine is the MongoDB engine (SDD 4.2).
 type Engine struct {
@@ -72,9 +64,4 @@ func (*Engine) Capabilities() engine.Capabilities {
 // findTool finds a database tool in tools.mongodb, then on PATH.
 func (e *Engine) findTool(name string) (string, error) {
 	return toolrun.Find(name, "mongodb", e.ToolDirs, e.LookPath)
-}
-
-// VerifyContents comes with verification.
-func (*Engine) VerifyContents(context.Context, instance.Instance, json.RawMessage) ([]engine.Finding, error) {
-	return nil, errNotYet
 }

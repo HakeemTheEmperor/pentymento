@@ -9,14 +9,17 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
+	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
+	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
 )
 
 // IDVerifyFailed is a verify run that found a snapshot does not restore
@@ -54,12 +57,17 @@ var presetLevels = map[string][]string{
 	PresetDeep:     {LevelRepository, LevelReassembly, LevelBoot, LevelPoint, LevelContents, LevelRandom},
 }
 
-// verifyBuilt are the levels this build runs.
-var verifyBuilt = map[string]bool{LevelRepository: true, LevelReassembly: true}
+// contentsSample is the share of tables or collections whose integrity
+// L4 checks in standard; deep checks them all.
+const contentsSample = 0.10
 
 // Verify proves a target's snapshot restores (PRD 7.11, SDD 6.5): its
-// repository objects are whole (L0) and its streams reassemble into the
-// archives the engine wrote (L1). The run is recorded in the repository,
+// repository objects are whole (L0); its streams reassemble into the
+// archives the engine wrote (L1); a side instance restored from it with
+// all the stored log after it starts and takes queries (L2), reaches the
+// end of that log (L3), and holds what the inventory recorded at backup
+// time, without corruption (L4); and a restore to a random time in the
+// point-in-time window works (L5). The run is recorded in the repository,
 // pass or fail; a passed run marks the snapshot verified.
 type Verify struct {
 	// Repo is open and unlocked with a full key slot.
@@ -76,7 +84,10 @@ type Verify struct {
 	Telemetry  *telemetry.Telemetry
 	// OnBytes, if set, is called as snapshot bytes are read, for progress.
 	OnBytes func(n int64)
-	// Rand picks L0's sample; nil picks at random.
+	// Instances start side instances (L2 to L5), in WorkDir.
+	Instances Starter
+	WorkDir   string
+	// Rand picks the samples and L5's point; nil picks at random.
 	Rand *rand.Rand
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
@@ -101,14 +112,8 @@ func (o *Verify) Run(ctx context.Context) (res *repo.VerifyResult, err error) {
 	if !ok {
 		return nil, fmt.Errorf("%q is not a verify level; use quick, standard or deep", o.Preset)
 	}
-	for _, l := range levels {
-		if !verifyBuilt[l] {
-			return nil, &msg.Error{Code: msg.ExitNotImplemented, Message: msg.Message{
-				Level: msg.LevelFailed, Target: o.Target.Name,
-				Fact: "verify --level " + o.Preset + " runs " + l + ", which is not implemented in this build",
-				Next: "pentym verify " + o.Target.Name + " --level quick",
-			}}
-		}
+	if slices.Contains(levels, LevelBoot) && o.Instances == nil {
+		return nil, errors.New("verify " + o.Preset + " starts side instances, but has no instance provider")
 	}
 	ctx, job := o.Telemetry.StartJob(ctx, "verify", o.Target.Name, "verify")
 	defer func() { job.End(scrubbed(err)) }()
@@ -137,9 +142,14 @@ func (o *Verify) Run(ctx context.Context) (res *repo.VerifyResult, err error) {
 			return err
 		}
 		res = &repo.VerifyResult{Target: tid, Snapshot: s.ID, Preset: o.Preset, RunID: job.RunID, Start: o.now().UTC()}
+		st := &verifyState{s: s, res: res}
+		defer st.close(ctx) // the side instance goes, however the run ends
 		passed := true
 		for _, l := range levels {
-			lv := o.level(vctx, l, s)
+			lv := o.level(vctx, l, st)
+			if st.abort != nil {
+				return st.abort // about this machine, not the snapshot: nothing to record
+			}
 			if vctx.Err() != nil && ctx.Err() == nil {
 				lv.Passed = false
 				lv.Problems = append(lv.Problems, "the run took longer than its time limit of "+limit.String())
@@ -181,15 +191,60 @@ func (o *Verify) Run(ctx context.Context) (res *repo.VerifyResult, err error) {
 	return res, err
 }
 
+// verifyState is what a run's levels share: the snapshot, the result,
+// and the side instance L2 starts for L3 and L4.
+type verifyState struct {
+	s   *repo.Snapshot
+	res *repo.VerifyResult
+	// side is L2's restore; noLog means no log was stored after the
+	// snapshot, so it was restored alone.
+	side  *RestoreResult
+	noLog bool
+	// abort is a problem with this machine, not the snapshot (see
+	// environmental), that ends the run unrecorded.
+	abort error
+}
+
+// environmental reports whether err is about the machine verify runs on
+// rather than the snapshot: no provider could start a side instance, or
+// a client tool is missing, too old or misconfigured. Such a run proves
+// nothing either way, so it is not recorded as failed.
+func environmental(err error) bool {
+	var me *msg.Error
+	if errors.As(err, &me) && (me.Message.ID == instance.IDNoProvider || me.Code == msg.ExitConfig) {
+		return true
+	}
+	var nf *toolrun.NotFoundError
+	return errors.As(err, &nf)
+}
+
+// close stops and removes the side instance, if one runs.
+func (st *verifyState) close(ctx context.Context) {
+	if st.side != nil && st.side.Instance != nil {
+		_ = st.side.Close(context.WithoutCancel(ctx))
+		st.side = nil
+	}
+}
+
 // level runs one level.
-func (o *Verify) level(ctx context.Context, l string, s *repo.Snapshot) repo.VerifyLevel {
+func (o *Verify) level(ctx context.Context, l string, st *verifyState) repo.VerifyLevel {
 	start := time.Now()
 	lv := repo.VerifyLevel{Level: l}
+	s := st.s
 	switch l {
 	case LevelRepository:
 		o.repository(ctx, s, &lv)
 	case LevelReassembly:
 		o.reassembly(ctx, s, &lv)
+	case LevelBoot:
+		o.boot(ctx, st, &lv)
+	case LevelPoint:
+		o.point(st, &lv)
+	case LevelContents:
+		o.contents(ctx, st, &lv)
+		st.close(ctx)
+	case LevelRandom:
+		o.random(ctx, st, &lv)
 	}
 	lv.Passed = len(lv.Problems) == 0
 	lv.DurationSeconds = time.Since(start).Seconds()

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -98,7 +99,8 @@ func TestVerifyRefusals(t *testing.T) {
 	}{
 		{[]string{"verify", "prod-pg", "--level", "thorough"}, msg.ExitUsage, `--level "thorough" is not a preset`},
 		{[]string{"verify", "prod-pg", "--level", "quick", "--time-limit", "soon"}, msg.ExitUsage, "--time-limit"},
-		{[]string{"verify", "prod-pg"}, msg.ExitNotImplemented, "verify --level standard runs L2, which is not implemented in this build"},
+		// Standard needs a side instance, which this machine cannot start.
+		{[]string{"verify", "prod-pg"}, msg.ExitFailure, "no instance provider could start postgres"},
 		{[]string{"verify", "prod-pg", "--level", "quick", "--snapshot", "0123456789abcdef0123456789abcdef"}, msg.ExitNotFound, "no snapshot 0123456789abcdef0123456789abcdef"},
 		{[]string{"verify", "nope", "--level", "quick"}, msg.ExitNotFound, "no target nope"},
 	} {
@@ -106,6 +108,16 @@ func TestVerifyRefusals(t *testing.T) {
 		if r.code != tt.code || !strings.Contains(r.stderr, tt.want) {
 			t.Errorf("%v: exit %d\n%s", tt.args, r.code, r.stderr)
 		}
+	}
+	// Nothing was recorded: a machine that cannot start a side instance
+	// proves nothing about the snapshot.
+	r, _, err := c.unlock(c.env["K1"], repo.UnlockOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, _ := r.TargetID("prod-pg")
+	if v, err := r.LastVerify(context.Background(), tid); v != nil || err != nil {
+		t.Errorf("recorded %+v, %v", v, err)
 	}
 	ag := backupEnv(t, "env:KA") // the agent slot cannot read backups
 	ag.runFake("backup", "prod-pg")

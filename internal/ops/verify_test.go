@@ -184,8 +184,8 @@ func TestVerifyRefusals(t *testing.T) {
 	}
 	f.backedUp(t, fe)
 	for _, p := range []string{PresetStandard, PresetDeep} {
-		if _, err := f.verify(t, fe, p).Run(context.Background()); !errors.As(err, &me) || me.Code != msg.ExitNotImplemented {
-			t.Errorf("%s: %v", p, err)
+		if _, err := f.verify(t, fe, p).Run(context.Background()); err == nil || !strings.Contains(err.Error(), "has no instance provider") {
+			t.Errorf("%s without instances: %v", p, err)
 		}
 	}
 	if _, err := f.verify(t, fe, "thorough").Run(context.Background()); err == nil || !strings.Contains(err.Error(), "not a verify level") {

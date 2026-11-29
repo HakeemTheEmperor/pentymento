@@ -175,6 +175,12 @@ func (e *Engine) summarize(ctx context.Context, t engine.Target, s *DatabaseSumm
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	return summarizeConn(ctx, conn, s)
+}
+
+// summarizeConn counts the user tables and estimated rows of the
+// database conn is in.
+func summarizeConn(ctx context.Context, conn *pgconn.PgConn, s *DatabaseSummary) error {
 	rows, err := query(ctx, conn, `SELECT count(*), coalesce(sum(greatest(c.reltuples, 0)), 0)::bigint
 		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema')

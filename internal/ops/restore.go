@@ -39,8 +39,9 @@ type Restore struct {
 	// SnapshotID chooses the snapshot; empty means the target's latest.
 	SnapshotID string
 	// Point, when set, restores to that point: the anchor snapshot is
-	// chosen for it and the stored log replayed (SnapshotID is then not
-	// used). When formats times in messages; nil means RFC 3339.
+	// chosen for it and the stored log replayed. SnapshotID, when also
+	// set, is the only snapshot it may start from. When formats times in
+	// messages; nil means RFC 3339.
 	Point     engine.Point
 	When      func(time.Time) string
 	Instances Starter
@@ -62,6 +63,9 @@ type Restore struct {
 	// RewindDir, when set, rewinds the whole cluster into this directory
 	// instead (--mode=rewind): it must be absent or empty, and is kept.
 	RewindDir string
+	// nested is a restore that is part of another operation (verify),
+	// which journals it.
+	nested bool
 }
 
 // RestoreResult is a running side instance with the snapshot restored.
@@ -72,6 +76,9 @@ type RestoreResult struct {
 	Reached  *engine.Reached
 	// Extracted is what Extract loaded into production.
 	Extracted *engine.ExtractResult
+	// LogEnd, for Point.End, is where the stored log says replay must
+	// reach, when the engine can tell (engine.LogEnder).
+	LogEnd *engine.Reached
 	// DataDir is the instance's data directory, removed by Close.
 	DataDir  string
 	Duration time.Duration
@@ -116,12 +123,14 @@ func (o *Restore) Run(ctx context.Context) (res *RestoreResult, err error) {
 		return res, err
 	}
 	o.Target.ID = tid
-	op := o.Repo.BeginOperation(o.Identity, "restore", tid, job.RunID, o.Credential)
-	defer func() {
-		if jerr := op.Finish(context.WithoutCancel(ctx), repo.ResultOK, scrubbed(err)); err == nil {
-			err = jerr
-		}
-	}()
+	if !o.nested {
+		op := o.Repo.BeginOperation(o.Identity, "restore", tid, job.RunID, o.Credential)
+		defer func() {
+			if jerr := op.Finish(context.WithoutCancel(ctx), repo.ResultOK, scrubbed(err)); err == nil {
+				err = jerr
+			}
+		}()
+	}
 	defer func() {
 		if err != nil && res.DataDir != "" {
 			_ = res.Close(context.WithoutCancel(ctx))
@@ -165,6 +174,11 @@ func (o *Restore) Run(ctx context.Context) (res *RestoreResult, err error) {
 			},
 			Logs: logs, Point: o.Point,
 			DataDir: res.DataDir, WorkDir: o.WorkDir,
+		}
+		if le, ok := o.Engine.(engine.LogEnder); ok && o.Point.End {
+			if res.LogEnd, err = le.LogEnd(ctx, logs, req.Backup); err != nil {
+				return fmt.Errorf("read where the stored log ends: %w", err)
+			}
 		}
 		startFn := func(ctx context.Context, version, dataDir string) (instance.Instance, error) {
 			return o.Instances.Start(ctx, instance.Spec{Engine: o.Engine.Name(), Version: version, DataDir: dataDir, RunID: job.RunID})
@@ -238,7 +252,7 @@ func (o *Restore) plan(ctx context.Context, tid string) (*repo.Snapshot, engine.
 	}
 	var snaps []repo.Snapshot
 	for _, s := range all {
-		if s.Target == tid && s.Engine == name {
+		if s.Target == tid && s.Engine == name && (o.SnapshotID == "" || s.ID == o.SnapshotID) {
 			snaps = append(snaps, s)
 		}
 	}

@@ -33,7 +33,15 @@ func Find(name, section string, dirs []string, lookPath func(string) (string, er
 	}
 	p, err := lookPath(name)
 	if err != nil {
-		return "", fmt.Errorf("%s is not in tools.%s or on PATH", name, section)
+		return "", &NotFoundError{Name: name, Section: section}
 	}
 	return p, nil
+}
+
+// NotFoundError is a client tool that is not installed where pentym
+// looks.
+type NotFoundError struct{ Name, Section string }
+
+func (e *NotFoundError) Error() string {
+	return fmt.Sprintf("%s is not in tools.%s or on PATH", e.Name, e.Section)
 }

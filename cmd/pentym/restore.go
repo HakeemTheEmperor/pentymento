@@ -254,7 +254,7 @@ func (a *app) runRestore(cmd *cobra.Command, name string, f restoreFlags) error 
 	if err != nil {
 		return err
 	}
-	set := instance.NewSet(instance.NewEnv(work, cfg.Tools, &toolrun.Runner{Logger: a.tel.Component("toolrun")}), cfg.Providers())
+	set := a.starters(cfg, work)
 	progress, err := a.progress("restore "+name, 0)
 	if err != nil {
 		return err
@@ -379,6 +379,15 @@ func (a *app) printRestore(rep restoreReport, as string) {
 	if rep.Rewound != nil {
 		_, _ = fmt.Fprintln(a.printer.Stdout, rep.Rewound.DataDir)
 	}
+}
+
+// starters are the configured instance providers, which start side
+// instances in work.
+func (a *app) starters(cfg *config.Config, work string) ops.Starter {
+	if a.startersFor != nil {
+		return a.startersFor(cfg, work)
+	}
+	return instance.NewSet(instance.NewEnv(work, cfg.Tools, &toolrun.Runner{Logger: a.tel.Component("toolrun")}), cfg.Providers())
 }
 
 // location is the time zone human times are read and written in.

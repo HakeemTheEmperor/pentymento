@@ -119,6 +119,10 @@ type Decoder struct {
 	afterSwitch bool
 	// resync is set after damage, until a page that starts a record.
 	resync bool
+	// switchLSN is where the last XLOG_SWITCH read starts; hasSwitch says
+	// there was one.
+	switchLSN uint64
+	hasSwitch bool
 }
 
 type state int
@@ -144,6 +148,11 @@ func NewDecoder(start, segSize uint64, keep func(rmgr, info uint8) bool) (*Decod
 	}
 	return &Decoder{segSize: segSize, keep: keep, pos: start}, nil
 }
+
+// Switched reports where the last XLOG_SWITCH record read starts, if one
+// was: the decoder passes over it, and the rest of its segment, without
+// returning it.
+func (d *Decoder) Switched() (uint64, bool) { return d.switchLSN, d.hasSwitch }
 
 // Pos is the LSN of the next byte the decoder expects.
 func (d *Decoder) Pos() uint64 { return d.pos }
@@ -332,6 +341,7 @@ func (d *Decoder) content(p []byte) (used int, rec *Record, err error) {
 			if rmgr == RmgrXLOG && info&0xF0 == xlogSwitch {
 				// The rest of the segment, this record's body included, is
 				// passed over; the next record starts the next segment.
+				d.switchLSN, d.hasSwitch = d.recLSN, true
 				d.reset()
 				d.toSegEnd = true
 				return used, nil, nil
