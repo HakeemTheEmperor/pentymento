@@ -5,6 +5,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -250,11 +251,45 @@ func (s *segmentSink) Segment(ctx context.Context, seg engine.Segment) error {
 	return nil
 }
 
+// Event records a destructive event the engine detected (SDD 6.3). The
+// same event detected again, as when capture resumes from a segment's
+// start, is recorded once.
 func (s *segmentSink) Event(ctx context.Context, e engine.Event) error {
-	return s.a.o.Repo.PutEvent(ctx, repo.Event{
-		Target: s.t.ID, Type: e.Type, Object: e.Object, XID: e.XID, Position: string(e.Position), Time: e.Time,
-	})
+	re := repo.Event{
+		Target: s.t.ID, Type: e.Type, Object: e.Object, Database: e.Database, XID: e.XID,
+		Position: string(e.Position), Time: e.Time,
+	}
+	switch s.t.Config.Engine {
+	case "postgres":
+		re.LSN = string(e.Position)
+	case "mongodb":
+		re.OplogTS = string(e.Position)
+	}
+	created, err := s.a.o.Repo.PutEvent(ctx, re)
+	if err != nil {
+		return err
+	}
+	if created {
+		s.a.o.Telemetry.Metrics.EventsDetected.WithLabelValues(e.Type).Inc()
+	}
+	return nil
 }
+
+// The catalog timeline (engine.CatalogStore), kept in the repository.
+
+func (s *segmentSink) PutCatalog(ctx context.Context, at time.Time, data json.RawMessage) error {
+	return s.a.o.Repo.PutCatalog(ctx, s.t.ID, at, data)
+}
+
+func (s *segmentSink) CatalogTimes(ctx context.Context) ([]time.Time, error) {
+	return s.a.o.Repo.CatalogTimes(ctx, s.t.ID)
+}
+
+func (s *segmentSink) Catalog(ctx context.Context, at time.Time) (json.RawMessage, error) {
+	return s.a.o.Repo.Catalog(ctx, s.t.ID, at)
+}
+
+var _ engine.CatalogStore = (*segmentSink)(nil)
 
 // stored reports the last checkpointed position and when it was stored.
 func (s *segmentSink) last() (engine.Position, time.Time) {

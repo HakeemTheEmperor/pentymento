@@ -42,6 +42,21 @@ var tablespaceArchiveRE = regexp.MustCompile(`^[0-9]+\.tar$`)
 // keeps the server from removing it meanwhile. Nothing is compressed at
 // the source.
 func (e *Engine) BaseBackup(ctx context.Context, t engine.Target, sink engine.ArchiveSink) (*engine.BaseBackup, error) {
+	bb, err := e.baseBackup(ctx, t, sink)
+	if err != nil {
+		return nil, err
+	}
+	// The catalog timeline gets a snapshot at each base backup (SDD 6.3).
+	// Without one the backup is still good; capture reads the catalog too.
+	if c, cerr := e.readCatalog(ctx, t); cerr != nil {
+		e.logger().Warn("cannot read the catalog for the catalog timeline", "target", t.Name, "error", cerr.Error())
+	} else if data, _, cerr := c.encode(); cerr == nil {
+		bb.Catalog, bb.CatalogTime = data, c.Time
+	}
+	return bb, nil
+}
+
+func (e *Engine) baseBackup(ctx context.Context, t engine.Target, sink engine.ArchiveSink) (*engine.BaseBackup, error) {
 	bb, started, err := e.nativeBaseBackup(ctx, t, sink)
 	if err == nil || started || ctx.Err() != nil || !fallbackWorthy(err) {
 		return bb, err

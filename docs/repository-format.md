@@ -20,14 +20,15 @@ oplog/<target-id>/<first>-<last>.zst.enc     MongoDB oplog batches
 targets/<target-id>/info                     the target's name and engine
 targets/<target-id>/checkpoints/<gen>-<seq>  capture checkpoints
 targets/<target-id>/gaps/<time>-<rand>       capture gaps
-events/<target-id>/<time>-<rand>             destructive events
+events/<target-id>/<time>-<digest>           destructive events
+catalog/<target-id>/<time>                   Postgres catalog timeline snapshots
 heartbeat/agent-<host>/<time>                agent heartbeats
 journal/<yyyy>/<mm>/<time>-<rand>            operations journal
 locks/shared-<id>, locks/exclusive-<id>      repository locks
 locks/lease-<target-id>/<generation>         capture leases
 ```
 
-Keys are "/"-separated segments of `A–Z a–z 0–9 . _ -`, never starting with "." (see `internal/backend`). `<time>` is Unix nanoseconds as 19 zero-padded digits, so keys sort by time; `<rand>` is 8 random hexadecimal characters; `<gen>` and `<seq>` are 20 zero-padded digits.
+Keys are "/"-separated segments of `A–Z a–z 0–9 . _ -`, never starting with "." (see `internal/backend`). `<time>` is Unix nanoseconds as 19 zero-padded digits, so keys sort by time; `<rand>` is 8 random hexadecimal characters; `<gen>` and `<seq>` are 20 zero-padded digits. An event's `<digest>` is the first 16 hexadecimal characters of the BLAKE3 hash of its `type`, `object`, `database`, `xid`, `lsn`, `oplog_ts` and `position`, joined by NUL bytes, so an event detected twice (capture resumes from a segment's start) has one key and is stored once.
 
 ### Objects are written once
 
@@ -78,7 +79,8 @@ Every object below is compact JSON, encrypted with the metadata key and bound to
 | `targets/<id>/info` | `name`, `engine` |
 | Checkpoint | `target`, `generation` (the capture lease's), `seq`, `position` (engine-specific: for Postgres `<timeline>/<LSN>`, such as `1/0/3000060`; for MongoDB the oplog timestamp `<seconds>:<increment>`, such as `1700000000:3`), `time` |
 | Gap | `target`, `from` (the last position stored before it, if known), `to` (where capture could resume, if known), `reason`, `time`, `generation` (the capture lease of the agent that found it). A stretch of log that was never stored, because the replication slot was dropped or invalidated, the server removed WAL, or the oplog rolled over: point-in-time recovery cannot reach a time inside it |
-| Event | `target`, `type`, `object`, `xid`, `lsn`, `oplog_ts`, `position`, `time` |
+| Event | `target`, `type` (`DROP TABLE`, `TRUNCATE`, `DROP DATABASE`), `object` (a schema-qualified table, or a database), `database` (Postgres: the database a table was in), `xid`, `lsn`, `oplog_ts`, `position` (where a restore must stop: the commit's LSN, or a dropped database's drop record), `time` (the commit's, by the server's clock) |
+| Catalog snapshot | `time` (when the read began, by the server's clock), `databases`: each with `oid`, `name`, `time` (when its relations were read, in a REPEATABLE READ transaction whose view is fixed at that instant, by the server's clock), `tablespace` (its default) and `relations`, each with `oid`, `schema`, `name`, `kind` (`pg_class.relkind`), `parent` (the table an index or TOAST table belongs to), `filenode`, `tablespace` (0 for the database's default). Temporary relations are left out. A new snapshot is written only when the catalog changed |
 | Heartbeat | `host`, `agent_id`, `state` (`running` or `stopped`), `time` |
 | Journal entry | `who`, `host`, `operation`, `target`, `run_id`, `credential` (the reference used, never a secret), `start`, `end`, `result` (`ok`, `failed` or `skipped`), `detail` (scrubbed of secrets) |
 

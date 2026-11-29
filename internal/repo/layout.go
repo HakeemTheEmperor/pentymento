@@ -25,6 +25,7 @@ const (
 	previousKeysPrefix = keysPrefix + "private-"
 	targetsPrefix      = "targets/"
 	eventsPrefix       = "events/"
+	catalogPrefixRoot  = "catalog/"
 	heartbeatPrefix    = "heartbeat/"
 	journalPrefix      = "journal/"
 )
@@ -53,10 +54,18 @@ func gapKey(tid string, t time.Time) string {
 
 func eventPrefix(tid string) string { return eventsPrefix + tid + "/" }
 
-// eventKey sorts by the event's time.
-func eventKey(tid string, t time.Time) string {
-	return fmt.Sprintf("%s%s-%s", eventPrefix(tid), sortableTime(t), randomHex(4))
+// eventKey sorts by the event's time; the digest of what the event is
+// makes the key the same each time the event is detected, so detecting it
+// again (capture resumes from a segment's start) records nothing new.
+func eventKey(tid string, t time.Time, digest string) string {
+	return fmt.Sprintf("%s%s-%s", eventPrefix(tid), sortableTime(t), digest)
 }
+
+func catalogPrefix(tid string) string { return catalogPrefixRoot + tid + "/" }
+
+// catalogKey sorts a target's catalog snapshots by the time they were
+// read.
+func catalogKey(tid string, t time.Time) string { return catalogPrefix(tid) + sortableTime(t) }
 
 func heartbeatHostPrefix(host string) string {
 	return heartbeatPrefix + "agent-" + keySafe(host) + "/"

@@ -93,6 +93,12 @@ func (e *Engine) connectAs(ctx context.Context, t engine.Target, cred config.Cre
 	if db == "" {
 		db = "postgres"
 	}
+	return e.connectDB(ctx, t, cred, db, replication)
+}
+
+// connectDB opens a connection as a given role to a given database of the
+// target's cluster.
+func (e *Engine) connectDB(ctx context.Context, t engine.Target, cred config.Credential, db string, replication bool) (*pgconn.PgConn, error) {
 	cfg, err := pgconn.ParseConfig(conninfo(t.Config, cred, db))
 	if err != nil {
 		return nil, &msg.Error{Code: msg.ExitConfig, Err: err, Message: msg.Message{

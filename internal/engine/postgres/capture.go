@@ -211,8 +211,12 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	}
 	name := t.Config.SlotName(t.Name)
 	e.logger().Info("capturing WAL", "target", t.Name, "slot", name, "from", pos.position())
+	det := e.startDetection(ctx, t, sink, segSize)
+	if det != nil {
+		defer det.stop()
+	}
 	for {
-		next, err := e.stream(ctx, repl, name, segSize, pos, sink)
+		next, err := e.stream(ctx, repl, name, segSize, pos, sink, det.detector())
 		if err != nil || next == nil {
 			return err
 		}
@@ -234,7 +238,7 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 
 // stream streams one timeline from pos. It returns the next timeline's
 // start when the server finishes this one, or nil when ctx ends.
-func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, segSize uint64, pos walPos, sink engine.LogSink) (*walPos, error) {
+func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, segSize uint64, pos walPos, sink engine.LogSink, det *detector) (*walPos, error) {
 	asm := newWALAssembler(pos.tl, segSize, pos.lsn)
 	stored := pos.lsn // what is safe in the repository
 	if err := pglogrepl.StartReplication(ctx, repl, slot, asm.start(), pglogrepl.StartReplicationOptions{
@@ -334,6 +338,9 @@ func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, s
 				}
 				if e.Observer != nil {
 					e.Observer.WAL(pos.tl, xld.WALStart, xld.WALData)
+				}
+				if det != nil {
+					det.feed(ctx, uint64(xld.WALStart), xld.WALData)
 				}
 				done, err := asm.add(xld.WALStart, xld.WALData)
 				if err != nil {
