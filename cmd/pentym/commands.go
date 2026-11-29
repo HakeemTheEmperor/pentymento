@@ -63,7 +63,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.eventsCommand(),
 		a.listCommand(),
 		a.statusCommand(),
-		verifyCommand(),
+		a.verifyCommand(),
 		a.checkCommand(),
 		pruneCommand(),
 		pinCommand(),
@@ -122,13 +122,6 @@ func group(use, short string, ex ...string) *cobra.Command {
 			return newUsageError(cmd, fmt.Sprintf("%s needs a subcommand: %s", cmd.CommandPath(), strings.Join(names, ", ")))
 		},
 	}
-}
-
-func verifyCommand() *cobra.Command {
-	c := stub("verify <target>", "Prove that a target's backups restore", args("<target>"),
-		"Run the standard verification on prod-mg", "pentym verify prod-mg --level standard")
-	c.Flags().String("level", "", "verification level: quick, standard or deep")
-	return c
 }
 
 func pruneCommand() *cobra.Command {

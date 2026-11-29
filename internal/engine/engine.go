@@ -341,6 +341,15 @@ type Engine interface {
 	VerifyContents(ctx context.Context, inst instance.Instance, inventory json.RawMessage) ([]Finding, error)
 }
 
+// StreamChecker is an engine that can check a snapshot's streams without
+// a database, for verify L1: each stream, read back in full, is a
+// complete archive of the kind the engine wrote.
+type StreamChecker interface {
+	// CheckStream reads one stream to its end and reports what is wrong
+	// with it: name is the stream's, such as "base.tar".
+	CheckStream(name string, r io.Reader) error
+}
+
 // Env is what an engine needs from the run that uses it.
 type Env struct {
 	// Resolver resolves the target's secret references.

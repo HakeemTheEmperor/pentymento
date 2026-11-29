@@ -134,6 +134,19 @@ func reassemble(t *testing.T, f *fixture, s *repo.Snapshot) {
 	}
 }
 
+// verifyQuick verifies a real snapshot at L0 and L1 (Build Order C26):
+// the engine's own stream checks accept what its backup wrote.
+func verifyQuick(t *testing.T, f *fixture, e engine.Engine, target engine.Target, s *repo.Snapshot) {
+	t.Helper()
+	o := f.verify(t, e, PresetQuick)
+	o.Target = target
+	res, err := o.Run(context.Background())
+	if err != nil || !res.Passed || res.Snapshot != s.ID || !strings.Contains(res.Levels[1].Summary, "checked") {
+		t.Fatalf("verify --level quick = %+v, %v", res, err)
+	}
+	t.Logf("verified: %s; %s", res.Levels[0].Summary, res.Levels[1].Summary)
+}
+
 // TestPostgresBackups backs up each supported Postgres version (Build
 // Order C13): the snapshot reassembles, a second backup after a small
 // change deduplicates, and a cancelled backup commits nothing.
@@ -155,6 +168,7 @@ func TestPostgresBackups(t *testing.T) {
 				t.Errorf("snapshot = %+v", s)
 			}
 			reassemble(t, f, s)
+			verifyQuick(t, f, eng, target, s)
 			t.Logf("first backup: %d MiB, %d MiB new", res.Stats.Bytes>>20, res.Stats.NewBytes>>20)
 			// The backup stored the catalog timeline's snapshot (SDD 6.3),
 			// read by the server's clock, naming the backed-up table.

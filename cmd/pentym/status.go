@@ -69,10 +69,30 @@ type targetStatusReport struct {
 	LatestSnapshot *snapshotRef       `json:"latest_snapshot,omitempty"`
 	Checkpoint     *checkpointReport  `json:"checkpoint,omitempty"`
 	Gaps           []gapReport        `json:"gaps"`
-	LastVerify     *struct{}          `json:"last_verify"`
+	LastVerify     *verifyRef         `json:"last_verify"`
 	DeadMan        *struct{}          `json:"dead_man"`
 	Live           *agent.LiveCapture `json:"live,omitempty"`
 	CatchUp        *catchUpReport     `json:"catch_up,omitempty"`
+}
+
+// verifyRef is a target's newest verify run.
+type verifyRef struct {
+	Snapshot string    `json:"snapshot"`
+	Preset   string    `json:"preset"`
+	Passed   bool      `json:"passed"`
+	Failed   string    `json:"failed_level,omitempty"`
+	Time     time.Time `json:"time"`
+}
+
+func verifyRefOf(v *repo.VerifyResult) *verifyRef {
+	if v == nil {
+		return nil
+	}
+	r := &verifyRef{Snapshot: v.Snapshot, Preset: v.Preset, Passed: v.Passed, Time: v.End.UTC()}
+	if !v.Passed && len(v.Levels) > 0 {
+		r.Failed = v.Levels[len(v.Levels)-1].Level
+	}
+	return r
 }
 
 type agentReport struct {
@@ -254,7 +274,7 @@ func (a *app) targetReport(ts ops.TargetStatus, now time.Time) targetStatusRepor
 			Generation: ts.Agent.Generation, LastSeen: ts.Agent.LastSeen.UTC(), AgeSeconds: ts.Agent.Age.Seconds()},
 		Window: windowReport{ConfiguredSeconds: w.Configured.Seconds(), ActualSeconds: w.Actual().Seconds(), PITR: w.PITR,
 			Start: w.Start.UTC(), End: w.End.UTC(), Break: w.Break, BreakTime: w.BreakTime.UTC(), Shortened: w.Shortened(now)},
-		Gaps: []gapReport{},
+		Gaps: []gapReport{}, LastVerify: verifyRefOf(ts.LastVerify),
 	}
 	if ts.Agent.LastSeen.IsZero() {
 		tr.Agent.LastSeen = time.Time{}
@@ -343,7 +363,7 @@ func (a *app) printStatus(st *ops.Status, rep statusReport, live *agent.Status) 
 	for _, ts := range st.Targets {
 		t.Rows = append(t.Rows, []cliout.Cell{
 			{Text: ts.Name, Style: cliout.Bold}, {Text: engineLabel(ts.Engine, ts.EngineVersion)},
-			a.agentCell(ts), a.windowCell(ts, now), {Text: "—", Style: cliout.Dim},
+			a.agentCell(ts), a.windowCell(ts, now), a.verifyCell(ts, now),
 		})
 	}
 	if len(st.Targets) > 0 {
@@ -371,6 +391,19 @@ func (a *app) printStatus(st *ops.Status, rep statusReport, live *agent.Status) 
 		a.printer.Message(msg.Message{Level: msg.LevelWarning, Fact: "no targets in the config", Next: "add them under targets: in the config"})
 	}
 	return nil
+}
+
+// verifyCell is a target's newest verify run: how it ended and how long
+// ago.
+func (a *app) verifyCell(ts ops.TargetStatus, now time.Time) cliout.Cell {
+	v := verifyRefOf(ts.LastVerify)
+	switch {
+	case v == nil:
+		return cliout.Cell{Text: "—", Style: cliout.Dim}
+	case v.Passed:
+		return a.printer.Status(msg.LevelOK, v.Preset+" · "+cliout.Duration(now.Sub(v.Time))+" ago")
+	}
+	return a.printer.Status(msg.LevelFailed, v.Preset+" failed at "+v.Failed+" · "+cliout.Duration(now.Sub(v.Time))+" ago")
 }
 
 // statusMessages are a target's warnings, each with its next step
@@ -414,6 +447,12 @@ func (a *app) statusMessages(ts ops.TargetStatus, now time.Time) []msg.Message {
 				a.printer.Time(w.BreakTime), w.Break),
 			Impact: "point-in-time recovery cannot reach before the gap",
 			Next:   "nothing to do: the window grows back as capture continues"})
+	}
+	if v := verifyRefOf(ts.LastVerify); v != nil && !v.Passed {
+		out = append(out, msg.Message{Level: msg.LevelFailed, ID: ops.IDVerifyFailed, Target: ts.Name,
+			Fact:   fmt.Sprintf("the last verify (%s, %s) failed at %s on snapshot %s", v.Preset, a.printer.Time(v.Time), v.Failed, v.Snapshot),
+			Impact: "that snapshot is not proven to restore",
+			Next:   "pentym verify " + ts.Name + ", to run it again and see what fails"})
 	}
 	return out
 }

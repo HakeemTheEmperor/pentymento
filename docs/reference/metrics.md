@@ -18,7 +18,7 @@ pentym exposes Prometheus metrics at `/metrics` on the agent's control socket an
 | `pentym_upload_queue_depth` | gauge | — | Objects waiting to be uploaded |
 | `pentym_events_detected_total` | counter | `type` | Destructive events detected, by type; an event detected again (capture resumes from a segment's start) is counted once |
 | `pentym_lease_held` | gauge | `target` | 1 while this agent holds the target's capture lease, otherwise 0 |
-| `pentym_verify_last_result` | gauge | `target`, `level` | Result of the last verify at a level: 1 passed, 0 failed |
+| `pentym_verify_last_result` | gauge | `target`, `level` | Result of the last verify with a preset (`level` is `quick`, `standard` or `deep`): 1 passed, 0 failed |
 
 Histogram buckets:
 

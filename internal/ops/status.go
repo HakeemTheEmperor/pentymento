@@ -103,6 +103,8 @@ type TargetStatus struct {
 	Agent         AgentView
 	// Gaps are the gaps recorded since the configured window began.
 	Gaps []repo.Gap
+	// LastVerify is the newest verify run, or nil.
+	LastVerify *repo.VerifyResult
 }
 
 // Status is every configured target's protection.
@@ -214,6 +216,9 @@ func ReadTargetStatus(ctx context.Context, r *repo.Repository, cfg *config.Confi
 		return nil, fmt.Errorf("read the capture lease of %s: %w", name, err)
 	}
 	ts.Agent = agentView(lease, hbs, now)
+	if ts.LastVerify, err = r.LastVerify(ctx, tid); err != nil {
+		return nil, fmt.Errorf("read the last verify of %s: %w", name, err)
+	}
 	return ts, nil
 }
 

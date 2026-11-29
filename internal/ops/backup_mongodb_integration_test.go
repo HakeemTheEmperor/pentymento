@@ -162,6 +162,7 @@ func TestMongoDBBackups(t *testing.T) {
 			if string(mongodb.Position(sum.OplogLast)) != s.EndPosition {
 				t.Errorf("the archive's oplog ends at %v, the snapshot at %s", sum.OplogLast, s.EndPosition)
 			}
+			verifyQuick(t, f, eng, target, s)
 			t.Logf("first backup: %d MiB, %d MiB new", res.Stats.Bytes>>20, res.Stats.NewBytes>>20)
 
 			// A small change to a contiguous range of documents.
