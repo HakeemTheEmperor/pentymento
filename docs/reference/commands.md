@@ -119,6 +119,8 @@ Checks what pentym needs on this machine and prints one row per check:
 | `instance providers` | The `instance_provider` order and what each can start |
 | `repository` | The repository's storage (a local directory or an S3 bucket), its capabilities, and a conditional-create test compared with what `init` recorded |
 | `canary <target>` | Whether the target's canary is on, how often the agent updates it and as whom. doctor does not write to production |
+| `bucket object lock` | For an S3 bucket: its default Object Lock retention, and a warning when it outlasts `retention.pitr_window`, so prune's deletes would fail ([PTM-3008](../errors/PTM-3008.md)) |
+| `bucket lifecycle rules` | For an S3 bucket: a warning for each enabled lifecycle rule that expires repository objects or moves them to another storage class ([PTM-3009](../errors/PTM-3009.md)) |
 
 With a target, only that target's engine is checked; otherwise the engines of the configured targets, or both when none is configured. Missing tools are failures when targets are configured, warnings otherwise. `doctor` exits with code 1 when a check fails; warnings alone exit 0. Connection and privilege checks for each target come with the engines.
 
@@ -141,6 +143,29 @@ It unlocks the repository with any key slot; an agent slot is enough. It prints 
 ## `pentym list`
 
 Lists the snapshots, oldest first: ID, target, engine and version, start time, duration, size of all its streams, and whether it is pinned (with the reason). `--json` adds the log positions, the timeline, the streams and the backup method. It unlocks the repository with any key slot. Log coverage is added with continuous capture.
+
+## `pentym prune`
+
+Applies the [retention policy](config.md#retention) to every target in the repository, in two phases (SDD 6.6):
+
+1. **Forget**, without any lock, so capture never waits: deletes the records of snapshots no rule keeps, each target's log segments that end before its anchor's start (and partial WAL segments a later upload replaced), old metadata, events past `retention.events`, and journal months past `retention.journal`, each summarised first under `journal-summary/`.
+2. **Collect garbage**, under the exclusive lock: marks every pack a remaining snapshot uses, through its chunk lists, then deletes the packs nothing uses. A pack stored within the safety margin, the larger of 24 hours and twice the longest backup run, is never deleted. Index files are rewritten without those packs before any is deleted, so a crash at any point leaves only leftovers for the next prune. Packs still partly used are kept whole.
+
+It first prints what it will delete: per target, the snapshots kept and forgotten and the anchor, then the log segments, metadata and journal months, and the packs garbage collection would free; `-v` lists each forgotten snapshot. In a terminal it then asks `delete these? [y/N]`; `--yes` skips the question; without a terminal, as from cron, it goes ahead. `--dry-run` stops after the plan. `--json` prints the plan, each snapshot with `keep` and its `reasons` (`last`, `daily`, `weekly`, `monthly`, `yearly`, `within`, `pinned`, `anchor`, `newest`, `newest verified`, `backups failing`), and what was collected.
+
+- It needs a full key slot, since garbage collection reads every snapshot's chunk lists, and storage credentials that can delete.
+- If a target's last 3 backups failed, it keeps all that target's snapshots and says so ([PTM-3006](../errors/PTM-3006.md)).
+- While a backup holds its shared lock, the first phase still runs, garbage collection reports the lock ([PTM-3004](../errors/PTM-3004.md)) and the command exits with code 1; the next prune collects the garbage. It also removes lock records left by crashed processes (not refreshed for 30 minutes).
+- If a snapshot references a chunk the index does not list, garbage collection deletes nothing ([PTM-3007](../errors/PTM-3007.md)).
+- It is journaled as `prune`, with what it deleted and the bytes freed.
+
+## `pentym pin <snapshot>`
+
+Pins a snapshot, by the full ID `pentym list` shows: prune keeps it whatever the retention rules say, until it is unpinned. `--reason` records why, such as `--reason "pre-migration"`; `pentym list` shows it. It unlocks the repository with any key slot and is journaled.
+
+## `pentym unpin <snapshot>`
+
+Unpins a snapshot: from the next prune on, it is kept only if a retention rule keeps it. It is journaled.
 
 ## `pentym restore <target>`
 
@@ -241,7 +266,7 @@ On start it:
 2. removes what a crashed run on this machine left behind: side instances and temporary credential files;
 3. writes a heartbeat to the repository, then one every 30 seconds;
 4. runs a lease loop for every configured target. Exactly one agent captures each target: it holds the target's capture lease, renewing it every 30 seconds, while other agents check it every 15 seconds. If the holder cannot renew for 90 seconds it stops capturing; another agent takes over only after the lease has stood unchanged for 2 minutes, so two agents never capture at once.
-5. runs the target's schedules while it holds its lease (see [Schedules](config.md#schedules)): `backup`, `verify` (the `standard` preset), `check` (a 5% sample of the target's data); `prune` is not available yet, so its runs are skipped and journaled. At most one of these runs at a time on an agent. Verify and check need a key slot that can read backups, so with an agent slot the agent refuses to start if they are scheduled ([PTM-8003](../errors/PTM-8003.md)).
+5. runs the target's schedules while it holds its lease (see [Schedules](config.md#schedules)): `backup`, `verify` (the `standard` preset), `prune` (the whole repository, without asking) and `check` (a 5% sample of the target's data). At most one of these runs at a time on an agent. Verify, prune and check need a key slot that can read backups, so with an agent slot the agent refuses to start if they are scheduled ([PTM-8003](../errors/PTM-8003.md)).
 
 On a graceful stop it finishes within 30 seconds: it stops scheduled runs (a run cut short is run again by the next lease holder, if still within its grace window) and capture, releases its leases, so a standby takes over at once, and writes a final heartbeat with `state: stopped`. After a crash, the lease expires after 2 minutes and a standby takes over.
 

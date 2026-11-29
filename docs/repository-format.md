@@ -26,6 +26,7 @@ events/<target-id>/<time>-<digest>           destructive events
 catalog/<target-id>/<time>                   Postgres catalog timeline snapshots
 heartbeat/agent-<host>/<time>                agent heartbeats
 journal/<yyyy>/<mm>/<time>-<rand>            operations journal
+journal-summary/<yyyy>/<mm>                  a summarised month of the journal
 locks/shared-<id>, locks/exclusive-<id>      repository locks
 locks/lease-<target-id>/<generation>         capture leases
 ```
@@ -86,7 +87,8 @@ Every object below is compact JSON, encrypted with the metadata key and bound to
 | Verify run | `target`, `snapshot`, `preset` (`quick`, `standard` or `deep`), `passed`, `levels`: each with `level` (`L0` to `L5`), `passed`, `summary`, `problems`, `duration_seconds`; `reached_position` and `reached_time` (where a side instance stopped replaying, when one ran), `run_id`, `start`, `end`. Every run is recorded; a snapshot with a passed run is verified. The key's time is when the run ended |
 | Schedule state | `target`, `job` (`backup`, `verify`, `prune` or `check`), `generation` (the writer's capture lease), `slot` (the scheduled time the record is about; for an `after` schedule, the slot of the run it followed), `state` (`running`, `ok`, `failed` or `skipped`), `start`, `end`, `detail` (why a run failed or was skipped, scrubbed of secrets), `last_success` and `last_success_slot` (the newest successful run's end and slot, carried from record to record), `host`, `agent_id`. Written by the lease holder when a run starts and when it ends, and for each skip, and refused like a checkpoint when a newer lease generation exists |
 | Heartbeat | `host`, `agent_id`, `state` (`running` or `stopped`), `time` |
-| Journal entry | `who`, `host`, `operation`, `target`, `run_id`, `credential` (the reference used, never a secret), `start`, `end`, `result` (`ok`, `failed` or `skipped`), `detail` (scrubbed of secrets) |
+| Journal entry | `who`, `host`, `operation`, `target`, `run_id`, `credential` (the reference used, never a secret), `start`, `end`, `result` (`ok`, `failed` or `skipped`), `detail` (why it failed or was skipped, or what a prune deleted; scrubbed of secrets) |
+| Journal summary | `month` (`YYYY-MM`, UTC), `entries`, `first` and `last` (start times), `counts`: each with `operation`, `target`, `result` and `count`; `created`. Written by prune before it deletes the month's entries; an existing summary is never replaced |
 
 The newest checkpoint of a target is the last key under its `checkpoints/` prefix: the newest lease generation, then the highest sequence. A job's newest schedule state is likewise the last key under its `schedule/<job>/` prefix: the newest generation, then the writer's clock.
 

@@ -25,6 +25,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/retention"
 	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
 	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
@@ -164,9 +165,9 @@ func (a *app) runAgent(ctx context.Context) error {
 }
 
 // scheduledJobs are the jobs the agent's scheduler runs (PRD 7.9): backup,
-// verify (the standard preset) and check (a sample of the target's data),
-// each journaled as the one-shot command is. Prune comes with retention;
-// until then a prune schedule is skipped and journaled.
+// verify (the standard preset), prune (the whole repository's retention
+// policy, without asking) and check (a sample of the target's data), each
+// journaled as the one-shot command is.
 func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, work string, cfg func() *config.Config,
 	backup func(context.Context, agent.Target) (any, error)) map[string]agent.JobFunc {
 	return map[string]agent.JobFunc{
@@ -186,6 +187,18 @@ func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, work s
 				Instances: a.starters(c, work), WorkDir: work,
 			}
 			_, err = o.Run(ctx)
+			return err
+		},
+		scheduler.JobPrune: func(ctx context.Context, _ agent.Target) error {
+			p := a.pruner(cfg(), r, tel)
+			pl, err := p.Plan(ctx)
+			if err != nil {
+				return err
+			}
+			for _, tp := range pl.Refused() {
+				tel.Component("prune").Error(refusedMessage(tp).Fact, "id", string(retention.IDBackupsFailing), "target", tp.Name)
+			}
+			_, err = p.Run(ctx, pl)
 			return err
 		},
 		scheduler.JobCheck: func(ctx context.Context, t agent.Target) error {

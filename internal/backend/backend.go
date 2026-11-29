@@ -65,6 +65,26 @@ type Capabilities struct {
 	StrongConsistency bool
 }
 
+// BucketSettings are a bucket's settings that keep or remove objects
+// outside pentym's control (PRD 7.10).
+type BucketSettings struct {
+	// LockMode and LockRetention are the bucket's default Object Lock
+	// retention: GOVERNANCE or COMPLIANCE, and for how long. Empty and zero
+	// when there is none.
+	LockMode      string
+	LockRetention time.Duration
+	// Lifecycle describes each enabled lifecycle rule that expires or
+	// moves objects under the repository, such as
+	// "rule old-data: expires objects after 30 days".
+	Lifecycle []string
+}
+
+// BucketInspector is a backend that can report its bucket's settings, for
+// doctor.
+type BucketInspector interface {
+	BucketSettings(ctx context.Context) (BucketSettings, error)
+}
+
 // Errors shared by every backend; match them with errors.Is.
 var (
 	ErrNotFound     = errors.New("object not found")

@@ -54,6 +54,10 @@ Unknown keys are rejected with the file and line, so a misspelt key never passes
 | `agent.health_listen` | `host:port` for the opt-in TCP health port, which serves only `/health`, `/ready` and `/metrics`; off when empty. It always names an address, such as `127.0.0.1` or the pod IP |
 | `agent.debug.pprof` | Serve Go's profiling endpoints on the control socket; default `false` |
 | `retention.pitr_window` | How far back point-in-time recovery must reach, such as `7d`, `36h` or `1d12h`; default `7d`. `pentym status` shows it beside the window actually covered |
+| `retention.snapshots.keep_last`, `.keep_daily`, `.keep_weekly`, `.keep_monthly`, `.keep_yearly` | How many snapshots [`pentym prune`](commands.md#pentym-prune) keeps by each rule; defaults `3`, `7`, `4`, `6` and `0`; `0` turns a rule off. See [Retention](#retention) |
+| `retention.snapshots.keep_within` | Also keep every snapshot that ended within this long of the newest one, such as `30d`; off by default |
+| `retention.events` | How long destructive events are kept; default `90d`, and never less than the log they point to |
+| `retention.journal` | How long journal entries are kept before prune summarises them by month; default `365d` |
 | `catch_up.auto` | Let `pentym status` run catch-up itself for a target whose capture lease has expired; default `false`, when status prints the `pentym catch-up` command instead |
 
 A target name is lowercase letters, digits, `-` and `_`, starts with a letter or digit, and is at most 63 characters. Two names that differ only in `-` and `_` are not allowed, because environment overrides cannot tell them apart.
@@ -174,8 +178,30 @@ Each job takes one of these forms:
 - **Daylight saving:** times of day follow the local clock. A time skipped when clocks go forward runs that much later (02:30 runs at 03:30); a time that happens twice when clocks go back runs once.
 - **Dead-man's switch:** with a timed backup schedule, a target whose newest snapshot is older than 1.5× the interval, and at least the interval plus 1 hour, is reported as overdue ([PTM-8002](../errors/PTM-8002.md)), by the agent and by `pentym status`. Status reads only the repository, so this also covers backups run from cron.
 - Every run and every skip is journaled as `scheduled-<job>`, beside the job's own entry.
-- **Verify and check read backups.** An agent with an agent key slot cannot, so it refuses to start with them in its schedule ([PTM-8003](../errors/PTM-8003.md)); run them from cron or CI with a full slot instead, or give the agent a full slot with `agent.write_only: false`. Scheduled verify runs the `standard` preset; scheduled check reads a 5% sample of the target's data.
-- **Prune** is not available in this version: a prune schedule is accepted, and each of its runs is skipped and journaled.
+- **Verify, prune and check read backups.** An agent with an agent key slot cannot, so it refuses to start with them in its schedule ([PTM-8003](../errors/PTM-8003.md)); run them from cron or CI with a full slot instead (`pentym prune --yes` for prune), or give the agent a full slot with `agent.write_only: false`. Scheduled verify runs the `standard` preset; scheduled check reads a 5% sample of the target's data; scheduled prune applies the retention policy to the whole repository without asking, so schedule it on one target only.
+
+## Retention
+
+```yaml
+retention:
+  pitr_window: 7d
+  snapshots:
+    keep_last: 3
+    keep_daily: 7
+    keep_weekly: 4
+    keep_monthly: 6
+    keep_yearly: 0
+    keep_within: 30d   # optional
+  events: 90d
+  journal: 365d
+```
+
+[`pentym prune`](commands.md#pentym-prune) applies these to every target in the repository. A snapshot is kept if any rule keeps it:
+
+- `keep_last` keeps the newest snapshots; `keep_daily`, `keep_weekly`, `keep_monthly` and `keep_yearly` keep the newest snapshot of each of that many recent days, ISO weeks, months and years that have one, counted in the target's `timezone`; `keep_within` keeps every snapshot that ended within that long of the newest one.
+- Always kept, whatever the counts: pinned snapshots (`pentym pin`), the target's newest snapshot, its newest verified one, and its **anchor**: the newest snapshot that ended before the PITR window starts. Log segments that end before the anchor's start are deleted, so point-in-time recovery always reaches back the whole window.
+- If a target's last 3 backups failed, none of its snapshots is deleted ([PTM-3006](../errors/PTM-3006.md)).
+- Prune also deletes checkpoints, heartbeats and schedule records older than the PITR window (keeping the newest of each), the pins and verify results of deleted snapshots, catalog snapshots older than the anchor (keeping the newest before it), and events older than both `events` and the anchor. Journal months older than `journal` are replaced by a monthly summary.
 
 ## Includes
 

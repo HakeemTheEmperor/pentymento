@@ -64,3 +64,47 @@ func TestRetentionAndCatchUp(t *testing.T) {
 		t.Errorf("a bad window = %v", err)
 	}
 }
+
+func TestSnapshotRules(t *testing.T) {
+	dir := files(t, map[string]string{"config.yaml": `
+retention:
+  snapshots:
+    keep_last: 5
+    keep_monthly: 0
+    keep_within: 30d
+  events: 30d
+  journal: 2y
+`})
+	if _, err := Load(filepath.Join(dir, "config.yaml"), nil); err == nil || !strings.Contains(err.Error(), "not a duration") {
+		t.Fatalf("journal: 2y = %v", err)
+	}
+	dir = files(t, map[string]string{"config.yaml": `
+retention:
+  snapshots:
+    keep_last: 5
+    keep_monthly: 0
+    keep_within: 30d
+  events: 30d
+  journal: 730d
+`})
+	c, err := Load(filepath.Join(dir, "config.yaml"), []string{"PENTYM_RETENTION__SNAPSHOTS__KEEP_YEARLY=2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Rules{Last: 5, Daily: 7, Weekly: 4, Monthly: 0, Yearly: 2, Within: 30 * 24 * time.Hour}
+	if got := c.Retention.Snapshots.Resolved(); got != want {
+		t.Errorf("rules = %+v, want %+v", got, want)
+	}
+	if c.Retention.EventsFor() != 30*24*time.Hour || c.Retention.JournalFor() != 730*24*time.Hour {
+		t.Errorf("events %v, journal %v", c.Retention.EventsFor(), c.Retention.JournalFor())
+	}
+	if got := (Retention{}).Snapshots.Resolved(); got != (Rules{Last: 3, Daily: 7, Weekly: 4, Monthly: 6}) {
+		t.Errorf("default rules = %+v", got)
+	}
+	if (Retention{}).EventsFor() != DefaultEvents || (Retention{}).JournalFor() != DefaultJournal {
+		t.Error("default events or journal retention")
+	}
+	bad := files(t, map[string]string{"config.yaml": "retention:\n  snapshots:\n    keep_daily: -1\n"})
+	_, err = Load(filepath.Join(bad, "config.yaml"), nil)
+	wantConfigError(t, err, IDInvalid, "retention.snapshots.keep_daily must be 0 or more, not -1")
+}

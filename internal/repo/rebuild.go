@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/backend"
 	"github.com/HakeemTheEmperor/pentymento/internal/compress"
@@ -31,6 +32,8 @@ type packObject struct {
 	id   PackID
 	key  string
 	size int64
+	// mod is when the storage last wrote it.
+	mod time.Time
 }
 
 // listPacks returns every object under data/ that is named like a pack;
@@ -45,7 +48,7 @@ func (r *Repository) listPacks(ctx context.Context) ([]packObject, []string, err
 			strays = append(strays, oi.Key)
 			return nil
 		}
-		packs = append(packs, packObject{id: PackID(b), key: oi.Key, size: oi.Size})
+		packs = append(packs, packObject{id: PackID(b), key: oi.Key, size: oi.Size, mod: oi.ModTime})
 		return nil
 	})
 	return packs, strays, err

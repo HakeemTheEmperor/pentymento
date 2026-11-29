@@ -285,6 +285,91 @@ func (m *modelRun) pinMissing(rt *rapid.T) {
 	}
 }
 
+// drawForget picks snapshots to forget, never a pinned one (the retention
+// policy keeps those).
+func (m *modelRun) drawForget(rt *rapid.T) []string {
+	var free []string
+	for _, id := range m.sortedSnaps() {
+		if !m.pins[id].pinned {
+			free = append(free, id)
+		}
+	}
+	if len(free) == 0 {
+		rt.Skip("no unpinned snapshot to forget")
+	}
+	return rapid.SliceOfNDistinct(rapid.SampledFrom(free), 1, len(free), rapid.ID[string]).Draw(rt, "forget")
+}
+
+// forget runs prune phase 1 for the drawn snapshots: their records, then
+// the pins of snapshots that no longer exist.
+func (m *modelRun) forget(rt *rapid.T, ids []string) {
+	ctx := context.Background()
+	var ds []Deletion
+	for _, id := range ids {
+		ds = append(ds, ForgetSnapshot(Snapshot{ID: id}))
+		delete(m.snaps, id)
+	}
+	if err := m.r.Delete(ctx, ds); err != nil {
+		rt.Fatalf("forget: %v", err)
+	}
+	remain := map[string]bool{}
+	for id := range m.snaps {
+		remain[id] = true
+	}
+	trim, err := m.r.PlanMetadataTrim(ctx, MetaPolicy{Snapshots: remain})
+	if err != nil {
+		rt.Fatal(err)
+	}
+	if err := m.r.Delete(ctx, trim); err != nil {
+		rt.Fatal(err)
+	}
+	for _, id := range ids {
+		delete(m.pins, id)
+	}
+}
+
+// gcOptions let garbage collection delete every unreferenced pack: the
+// model's packs are all just written, so the margin is a minute.
+func gcOptions() GCOptions { return GCOptions{Margin: time.Minute, Now: time.Now().Add(time.Hour)} }
+
+// prune forgets some snapshots and collects the garbage, as prune does,
+// then reloads the index, as the next backup would.
+func (m *modelRun) prune(rt *rapid.T) {
+	m.forget(rt, m.drawForget(rt))
+	if _, err := m.r.GarbageCollect(context.Background(), gcOptions()); err != nil {
+		rt.Fatalf("garbage collection: %v", err)
+	}
+	m.reloadIndex(rt)
+}
+
+// pruneCrash forgets some snapshots, then collects the garbage from a
+// process that crashes at a random call, and restarts.
+func (m *modelRun) pruneCrash(rt *rapid.T) {
+	m.forget(rt, m.drawForget(rt))
+	faulty := backendtest.Wrap(m.be, backendtest.Faults{
+		Seed:        rapid.Uint64().Draw(rt, "fault seed"),
+		CrashAtCall: rapid.IntRange(1, 32).Draw(rt, "crash at call"),
+	})
+	if r, _, err := m.open(faulty); err == nil {
+		if _, err := r.GarbageCollect(context.Background(), gcOptions()); err == nil {
+			m.seen.add("gc: done before the crash")
+		} else {
+			m.seen.add("gc: crashed")
+		}
+	} else {
+		m.seen.add("gc: crashed")
+	}
+	m.restart(rt)
+}
+
+func (m *modelRun) reloadIndex(rt *rapid.T) {
+	idx, err := m.r.LoadIndex(context.Background())
+	if err != nil {
+		rt.Fatal(err)
+	}
+	m.idx = idx
+}
+
 // invariants compare the repository with the model after every step.
 func (m *modelRun) invariants(rt *rapid.T) {
 	ctx := context.Background()
@@ -368,11 +453,13 @@ func (o *outcomes) require(t *testing.T, names ...string) {
 var allOutcomes = []string{
 	"write: done before the crash", "write: committed, crash before the reply", "write: absent after the crash",
 	"pin: new state after the crash", "pin: old state after the crash",
+	"gc: crashed",
 }
 
 // runModel runs random sequences of snapshot writes, pins, crashes and
 // restarts against an in-memory model of what the repository must hold
-// (Build Order C11). Prune joins the model in C28.
+// (Build Order C11), and prunes (C28): forgetting snapshots and collecting
+// garbage, sometimes crashing, never loses a remaining snapshot's data.
 func runModel(t *testing.T, newBackend func() (backend.Backend, func() error, func())) *outcomes {
 	seen := &outcomes{n: map[string]int{}}
 	rapid.Check(t, func(rt *rapid.T) {
@@ -385,6 +472,8 @@ func runModel(t *testing.T, newBackend func() (backend.Backend, func() error, fu
 			"pin":         m.pin,
 			"pin crash":   m.pinCrash,
 			"pin missing": m.pinMissing,
+			"prune":       m.prune,
+			"prune crash": m.pruneCrash,
 			"restart":     m.restart,
 			"":            m.invariants,
 		})

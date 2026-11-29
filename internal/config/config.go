@@ -279,11 +279,15 @@ func (s Schedule) Specs() (map[string]*scheduler.Spec, error) {
 }
 
 // NeedsFullSlot lists the scheduled jobs that read backups, which an
-// agent with a write-only key slot cannot run: verify and check.
+// agent with a write-only key slot cannot run: verify, prune (its garbage
+// collection reads every snapshot's chunk lists) and check.
 func (s Schedule) NeedsFullSlot() []string {
 	var out []string
 	if s.Verify != "" {
 		out = append(out, scheduler.JobVerify)
+	}
+	if s.Prune != "" {
+		out = append(out, scheduler.JobPrune)
 	}
 	if s.Check != "" {
 		out = append(out, scheduler.JobCheck)
@@ -432,6 +436,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("work_dir must be an absolute path, not %q", c.WorkDir)
 	}
 	if err := c.Agent.validate(); err != nil {
+		return err
+	}
+	if err := c.Retention.Snapshots.validate(); err != nil {
 		return err
 	}
 	seenProvider := map[string]bool{}

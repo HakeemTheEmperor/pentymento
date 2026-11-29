@@ -16,12 +16,78 @@ import (
 // retention.pitr_window is not set (PRD 7.10).
 const DefaultPITRWindow = 7 * 24 * time.Hour
 
-// Retention configures what the repository keeps (PRD 7.10). Prune adds
-// the snapshot rules, events and journal.
+// Retention defaults (PRD 7.10): the snapshot rules init writes, and how
+// long events and the journal are kept.
+const (
+	DefaultKeepLast    = 3
+	DefaultKeepDaily   = 7
+	DefaultKeepWeekly  = 4
+	DefaultKeepMonthly = 6
+	DefaultKeepYearly  = 0
+	DefaultEvents      = 90 * 24 * time.Hour
+	DefaultJournal     = 365 * 24 * time.Hour
+)
+
+// Retention configures what the repository keeps (PRD 7.10).
 type Retention struct {
 	// PITRWindow is how far back point-in-time recovery must reach; zero
 	// means DefaultPITRWindow.
 	PITRWindow Duration `yaml:"pitr_window"`
+	// Snapshots are the grandfather-father-son rules.
+	Snapshots SnapshotRules `yaml:"snapshots"`
+	// Events is how long destructive events are kept; zero means
+	// DefaultEvents.
+	Events Duration `yaml:"events"`
+	// Journal is how long journal entries are kept before they are
+	// summarised by month; zero means DefaultJournal.
+	Journal Duration `yaml:"journal"`
+}
+
+// SnapshotRules are the snapshot rules (PRD 7.10): a snapshot is kept if
+// any rule keeps it. A count left out takes its default; 0 turns the rule
+// off.
+type SnapshotRules struct {
+	KeepLast    *int `yaml:"keep_last"`
+	KeepDaily   *int `yaml:"keep_daily"`
+	KeepWeekly  *int `yaml:"keep_weekly"`
+	KeepMonthly *int `yaml:"keep_monthly"`
+	KeepYearly  *int `yaml:"keep_yearly"`
+	// KeepWithin keeps every snapshot that ended within this long of the
+	// newest one; zero keeps none by this rule.
+	KeepWithin Duration `yaml:"keep_within"`
+}
+
+// Rules are snapshot rules with their defaults filled in.
+type Rules struct {
+	Last, Daily, Weekly, Monthly, Yearly int
+	Within                               time.Duration
+}
+
+// Resolved fills in the defaults.
+func (s SnapshotRules) Resolved() Rules {
+	get := func(p *int, def int) int {
+		if p == nil {
+			return def
+		}
+		return *p
+	}
+	return Rules{
+		Last: get(s.KeepLast, DefaultKeepLast), Daily: get(s.KeepDaily, DefaultKeepDaily),
+		Weekly: get(s.KeepWeekly, DefaultKeepWeekly), Monthly: get(s.KeepMonthly, DefaultKeepMonthly),
+		Yearly: get(s.KeepYearly, DefaultKeepYearly), Within: time.Duration(s.KeepWithin),
+	}
+}
+
+func (s SnapshotRules) validate() error {
+	for _, r := range []struct {
+		name string
+		v    *int
+	}{{"keep_last", s.KeepLast}, {"keep_daily", s.KeepDaily}, {"keep_weekly", s.KeepWeekly}, {"keep_monthly", s.KeepMonthly}, {"keep_yearly", s.KeepYearly}} {
+		if r.v != nil && *r.v < 0 {
+			return fmt.Errorf("retention.snapshots.%s must be 0 or more, not %d", r.name, *r.v)
+		}
+	}
+	return nil
 }
 
 // Window is the configured PITR window.
@@ -30,6 +96,22 @@ func (r Retention) Window() time.Duration {
 		return DefaultPITRWindow
 	}
 	return time.Duration(r.PITRWindow)
+}
+
+// EventsFor is how long events are kept.
+func (r Retention) EventsFor() time.Duration {
+	if r.Events == 0 {
+		return DefaultEvents
+	}
+	return time.Duration(r.Events)
+}
+
+// JournalFor is how long journal entries are kept.
+func (r Retention) JournalFor() time.Duration {
+	if r.Journal == 0 {
+		return DefaultJournal
+	}
+	return time.Duration(r.Journal)
 }
 
 // CatchUp configures catch-up (PRD 5.3).

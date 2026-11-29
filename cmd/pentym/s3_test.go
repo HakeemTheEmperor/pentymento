@@ -162,3 +162,46 @@ func TestS3WithoutConditionalCreate(t *testing.T) {
 		})
 	}
 }
+
+// TestS3DoctorBucket (Build Order C28): doctor warns when the bucket's
+// Object Lock outlasts the PITR window, and when a lifecycle rule expires
+// or moves repository objects.
+func TestS3DoctorBucket(t *testing.T) {
+	checks := func(c *cliEnv) map[string]doctorCheck {
+		r := c.pentym("--json", "doctor")
+		var doc struct {
+			Checks []doctorCheck `json:"checks"`
+		}
+		if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
+			t.Fatalf("doctor --json: %v\n%s", err, r.stdout)
+		}
+		out := map[string]doctorCheck{}
+		for _, ch := range doc.Checks {
+			out[ch.Check] = ch
+		}
+		return out
+	}
+	srv, url := s3test.New(t)
+	c := s3CLIEnv(t, url)
+	c.mustInit()
+	got := checks(c)
+	if l, lc := got["bucket object lock"], got["bucket lifecycle rules"]; l.Status != "ok" || lc.Status != "ok" {
+		t.Errorf("a plain bucket: %+v, %+v", l, lc)
+	}
+
+	rule := `<Rule><ID>cleanup</ID><Status>Enabled</Status><Filter><Prefix>prod/</Prefix></Filter><Expiration><Days>60</Days></Expiration></Rule>`
+	srv.SetBucket(`<Mode>GOVERNANCE</Mode><Days>30</Days>`, rule)
+	got = checks(c)
+	if l := got["bucket object lock"]; l.Status != "warning" || !strings.Contains(l.Result, "GOVERNANCE retention of 30d 0h is longer than retention.pitr_window (7d 0h)") ||
+		!strings.Contains(l.Next, "PTM-3008") {
+		t.Errorf("object lock: %+v", l)
+	}
+	if lc := got["bucket lifecycle rules"]; lc.Status != "warning" || !strings.Contains(lc.Result, "rule cleanup: expires objects after 60 days") ||
+		!strings.Contains(lc.Next, "PTM-3009") {
+		t.Errorf("lifecycle: %+v", lc)
+	}
+	srv.SetBucket(`<Mode>COMPLIANCE</Mode><Days>3</Days>`, rule)
+	if l := checks(c)["bucket object lock"]; l.Status != "ok" || !strings.Contains(l.Result, "within retention.pitr_window") {
+		t.Errorf("a short lock: %+v", l)
+	}
+}

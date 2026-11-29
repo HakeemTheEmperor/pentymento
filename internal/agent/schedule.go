@@ -16,8 +16,8 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
-// IDScheduleNeedsFullSlot means a target schedules verify or check, which
-// read backups, but the agent's key slot cannot read them.
+// IDScheduleNeedsFullSlot means a target schedules verify, prune or
+// check, which read backups, but the agent's key slot cannot read them.
 const IDScheduleNeedsFullSlot msg.ID = "PTM-8003"
 
 // JobFunc runs one scheduled job on a target.
@@ -28,7 +28,7 @@ type JobFunc func(ctx context.Context, t Target) error
 func scheduledOperation(job string) string { return "scheduled-" + job }
 
 // checkScheduledJobs refuses schedules this agent's key slot cannot run:
-// verify and check read backups, and an agent slot cannot.
+// verify, prune and check read backups, and an agent slot cannot.
 func (a *Agent) checkScheduledJobs(cfg *config.Config) error {
 	if a.o.Repo.CanRead() || a.o.Repo.Config().Insecure() {
 		return nil
@@ -45,8 +45,8 @@ func (a *Agent) checkScheduledJobs(cfg *config.Config) error {
 	return &msg.Error{Code: msg.ExitConfig, Message: msg.Message{
 		Level: msg.LevelFailed, ID: IDScheduleNeedsFullSlot,
 		Fact:   "the schedule asks the agent to run " + strings.Join(bad, ", ") + ", but its key slot cannot read backups",
-		Impact: "verify and check read backups; a write-only agent slot cannot, by design",
-		Next:   "remove them from the agent's schedule and run pentym verify and pentym check from cron or CI with a full key slot, or give the agent a full slot with agent.write_only: false",
+		Impact: "verify, prune and check read backups; a write-only agent slot cannot, by design",
+		Next:   "remove them from the agent's schedule and run them from cron or CI with a full key slot, or give the agent a full slot with agent.write_only: false",
 	}}
 }
 

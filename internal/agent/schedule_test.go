@@ -139,7 +139,7 @@ func TestScheduleFailover(t *testing.T) {
 	waitFor(t, "b's lease", 5*time.Second, func() bool { return h.holder("prod-pg") == "b" })
 	waitFor(t, "b's schedule", 5*time.Second, func() bool {
 		ts := b.a.Status().Targets
-		return len(ts) == 1 && ts[0].Schedule != nil && !ts[0].Schedule.Jobs[0].Next.IsZero()
+		return len(ts) == 1 && ts[0].Schedule != nil && len(ts[0].Schedule.Jobs) == 1 && !ts[0].Schedule.Jobs[0].Next.IsZero()
 	})
 	if n := jl.count(); n != 1 {
 		t.Fatalf("after the failover: %s; want the slot run once", jl.list())
@@ -161,6 +161,15 @@ func TestScheduleNeedsFullSlot(t *testing.T) {
 	var me *msg.Error
 	if !errors.As(err, &me) || me.Message.ID != IDScheduleNeedsFullSlot || !strings.Contains(me.Message.Fact, "prod-pg verify") {
 		t.Fatalf("a verify schedule with an agent slot = %v", err)
+	}
+	// Prune reads every snapshot's chunk lists too.
+	pruneCfg := testConfig("prod-pg")
+	tg = pruneCfg.Targets["prod-pg"]
+	tg.Schedule.Prune = "daily 05:00"
+	pruneCfg.Targets["prod-pg"] = tg
+	if _, err := New(Options{Config: pruneCfg, Repo: openAs(t, dir, nil, "agent")}); !errors.As(err, &me) ||
+		me.Message.ID != IDScheduleNeedsFullSlot || !strings.Contains(me.Message.Fact, "prod-pg prune") {
+		t.Errorf("a prune schedule with an agent slot = %v", err)
 	}
 	// A full slot, allowed by write_only: false, can run it.
 	off := false
