@@ -16,6 +16,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/lock"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 )
 
 // Heartbeat staleness thresholds (PRD 9.1).
@@ -105,6 +106,11 @@ type TargetStatus struct {
 	Gaps []repo.Gap
 	// LastVerify is the newest verify run, or nil.
 	LastVerify *repo.VerifyResult
+	// DeadMan is the dead-man's switch, applied when the target has a
+	// timed backup schedule (PRD 7.9): it covers cron users too, since it
+	// reads only the repository. BackupSchedule is that schedule.
+	DeadMan        *scheduler.DeadMan
+	BackupSchedule string
 }
 
 // Status is every configured target's protection.
@@ -219,7 +225,30 @@ func ReadTargetStatus(ctx context.Context, r *repo.Repository, cfg *config.Confi
 	if ts.LastVerify, err = r.LastVerify(ctx, tid); err != nil {
 		return nil, fmt.Errorf("read the last verify of %s: %w", name, err)
 	}
+	ts.DeadMan, ts.BackupSchedule = deadMan(tc, ts.LatestSnapshot, r.Config().Created, now)
 	return ts, nil
+}
+
+// deadMan applies the dead-man's switch to a target with a timed backup
+// schedule: the clock runs from its newest snapshot, or from when the
+// repository was created if it has none.
+func deadMan(tc config.Target, latest *repo.Snapshot, created, now time.Time) (*scheduler.DeadMan, string) {
+	if tc.Schedule.Backup == "" {
+		return nil, ""
+	}
+	spec, err := scheduler.Parse(tc.Schedule.Backup)
+	if err != nil {
+		return nil, "" // config validation reports it
+	}
+	loc, err := tc.Location()
+	if err != nil {
+		return nil, ""
+	}
+	since := created
+	if latest != nil {
+		since = latest.End
+	}
+	return scheduler.CheckDeadMan(spec, loc, since, now), spec.String()
 }
 
 // agentView judges the target's agent from its lease and the holder's

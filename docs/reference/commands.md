@@ -241,10 +241,11 @@ On start it:
 2. removes what a crashed run on this machine left behind: side instances and temporary credential files;
 3. writes a heartbeat to the repository, then one every 30 seconds;
 4. runs a lease loop for every configured target. Exactly one agent captures each target: it holds the target's capture lease, renewing it every 30 seconds, while other agents check it every 15 seconds. If the holder cannot renew for 90 seconds it stops capturing; another agent takes over only after the lease has stood unchanged for 2 minutes, so two agents never capture at once.
+5. runs the target's schedules while it holds its lease (see [Schedules](config.md#schedules)): `backup`, `verify` (the `standard` preset), `check` (a 5% sample of the target's data); `prune` is not available yet, so its runs are skipped and journaled. At most one of these runs at a time on an agent. Verify and check need a key slot that can read backups, so with an agent slot the agent refuses to start if they are scheduled ([PTM-8003](../errors/PTM-8003.md)).
 
-On a graceful stop it finishes within 30 seconds: it stops capture, releases its leases, so a standby takes over at once, and writes a final heartbeat with `state: stopped`. After a crash, the lease expires after 2 minutes and a standby takes over.
+On a graceful stop it finishes within 30 seconds: it stops scheduled runs (a run cut short is run again by the next lease holder, if still within its grace window) and capture, releases its leases, so a standby takes over at once, and writes a final heartbeat with `state: stopped`. After a crash, the lease expires after 2 minutes and a standby takes over.
 
-`pentym agent reload`, or `SIGHUP` on Linux and macOS, reloads the configuration: new targets start, removed ones stop and release their leases, changed ones restart, and targets whose settings did not change keep running. A reload cannot switch repositories.
+`pentym agent reload`, or `SIGHUP` on Linux and macOS, reloads the configuration: new targets start, removed ones stop and release their leases, changed ones restart, targets whose only change is `schedule` or `timezone` take the new schedule without restarting capture, and targets whose settings did not change keep running. A reload cannot switch repositories.
 
 ### Control socket
 
@@ -252,7 +253,7 @@ The agent serves JSON over HTTP on a local socket (`agent.socket`; by default `<
 
 | Request | Answer |
 | --- | --- |
-| `GET /v1/status` | Live state: the agent's ID and host, its last heartbeat, the upload queue depth, and per target whether it holds the lease, with the generation |
+| `GET /v1/status` | Live state: the agent's ID and host, its last heartbeat, the upload queue depth, and per target whether it holds the lease, with the generation, and, while it holds it, its schedules (`schedule`: each job's next run, whether one is running, the last result) and whether its backup is overdue |
 | `POST /v1/reload` | Reloads the configuration, as `pentym agent reload` does |
 | `POST /v1/backup?target=<name>` | Takes a backup now, as `pentym backup <target> --now` does |
 | `GET /health` | 200 while the process runs |
@@ -347,11 +348,12 @@ prod-mg   mongodb 8.0  ✗ stale (2h 14m)   6d 22h · up to 14:02 WAT  —
 - **AGENT** is the agent holding the target's capture lease and how long ago it wrote its last heartbeat: `capturing`, `stale` (a warning from 5 minutes, critical from 15), `stopped` (the lease was released), or `none` (no agent has captured the target). A stale or stopped agent comes with the `pentym catch-up` command to run.
 - **PITR WINDOW** is the window point-in-time recovery actually covers, and how recent its newest point is. It runs from the end of the earliest snapshot whose log was captured, through the stored WAL or oplog without a break, to the newest stored change; a missing WAL segment or a recorded gap ([PTM-5001](../errors/PTM-5001.md)) breaks it. When a gap makes it shorter than `retention.pitr_window`, status says so: "configured 7d 0h, actual 2d 4h (gap at 2026-11-21 03:12 WAT)". A MongoDB standalone server shows `snapshots only`.
 - Postgres times inside the window come from when WAL was stored (every 10 seconds while capture runs), MongoDB times from the oplog itself. Postgres WAL is measured with the cluster's WAL segment size, which snapshots record; older snapshots without it count as the default 16 MiB.
-- **LAST VERIFY** is the target's newest [`pentym verify`](#pentym-verify-target) run: its preset and how long ago it ended, or the level it failed at. A failed run also prints a message ([PTM-7005](../errors/PTM-7005.md)) until a later run passes. The missed-backup check comes with schedules.
+- **LAST VERIFY** is the target's newest [`pentym verify`](#pentym-verify-target) run: its preset and how long ago it ended, or the level it failed at. A failed run also prints a message ([PTM-7005](../errors/PTM-7005.md)) until a later run passes.
+- **Dead-man's switch.** For a target with a timed backup schedule (`schedule.backup`), status reports a critical message when its newest snapshot is older than the schedule allows: 1.5× the interval, and at least the interval plus 1 hour ([PTM-8002](../errors/PTM-8002.md)). It reads only the repository, so it covers backups run from cron as well as the agent's.
 - It warns when the repository has only one full key slot ([PTM-4006](../errors/PTM-4006.md)).
 - **Automatic catch-up.** With `catch_up.auto: true`, status runs `pentym catch-up` itself for a target whose agent is stopped or stale and that has been captured before (it needs the database's capture credential, as catch-up does). Catch-up takes the lease only once it has expired, so it may wait up to 2 minutes. Without the setting, status only prints the command.
 - `--live` also asks the agent on this machine, through its control socket, for each target it holds: capture lag, the WAL the replication slot retains (with `max_slot_wal_keep_size`) or the oplog window, and its upload queue. When the agent does not answer, status says so and shows what the repository holds.
-- `--json` prints all of it, with times in RFC 3339 UTC; `last_verify` is `{"snapshot", "preset", "passed", "failed_level", "time"}`, or `null` before the first verify; `dead_man` is `null` until schedules fill it.
+- `--json` prints all of it, with times in RFC 3339 UTC; `last_verify` is `{"snapshot", "preset", "passed", "failed_level", "time"}`, or `null` before the first verify; `dead_man` is `{"schedule", "allowance_seconds", "last_backup", "deadline", "overdue"}` for a target with a timed backup schedule, and `null` otherwise.
 
 ## `pentym verify <target>`
 
@@ -408,4 +410,4 @@ $ pentym catch-up prod-pg
 
 ## `pentym agent reload`
 
-Asks the running agent to reload its configuration through the control socket, and prints what changed: targets added, removed, restarted and unchanged (`--json` for the lists). Without a running agent it exits with code 5.
+Asks the running agent to reload its configuration through the control socket, and prints what changed: targets added, removed, restarted, rescheduled and unchanged (`--json` for the lists). Without a running agent it exits with code 5.

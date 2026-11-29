@@ -43,6 +43,8 @@ Unknown keys are rejected with the file and line, so a misspelt key never passes
 | `targets.<name>.canary.enabled` | Turns on the canary (off by default; it writes to production): while it captures the target, the agent updates a one-row `pentym.canary` table (Postgres, in the target's `database`) or the `pentym` database's `canary` collection (MongoDB) every interval, and `pentym verify` checks the restored canary is recent. See [verify](commands.md#pentym-verify-target) |
 | `targets.<name>.canary.interval` | How often the canary is updated; default `60s`, at least `10s` |
 | `targets.<name>.credentials.canary.user`, `.password` | The role or user the agent writes the canary as, such as `pentym_canary`; required when the canary is on, unless MongoDB authenticates with a client certificate. It needs to write the canary and nothing more. Postgres: `CREATE ROLE pentym_canary LOGIN PASSWORD '…'; GRANT CREATE ON DATABASE app TO pentym_canary;`, so the agent can create the `pentym` schema and table on its first update (or create them yourself and grant `INSERT, UPDATE, SELECT` on `pentym.canary` instead). MongoDB: `db.getSiblingDB("admin").createUser({user: "pentym_canary", pwd: "…", roles: [{role: "readWrite", db: "pentym"}]})` |
+| `targets.<name>.schedule.backup`, `.verify`, `.prune`, `.check` | When the agent runs each job on the target; see [Schedules](#schedules). Empty means the agent does not run it |
+| `targets.<name>.timezone` | The IANA time zone schedule times are in, such as `Africa/Lagos`; default `UTC`, so agents on hosts in different zones agree |
 | `targets.<name>.slot` | The physical replication slot WAL capture streams from (Postgres); default `pentym_` and the target name with `-` turned into `_`. pentym creates it if it does not exist, and never drops a slot that still holds WAL |
 | `instance_provider` | Side-instance providers to try, in order: `docker`, `local`; default `[docker, local]` |
 | `work_dir` | Directory for side-instance files and temporary credential files; must be absolute; default `pentym/work` in the user's cache directory |
@@ -140,6 +142,40 @@ agent:
 - `pentym agent` unlocks the repository with `repository.key`, which should be an agent slot (`pentym key add --agent`). An agent slot can write backups and logs but never read them, so a compromised database host cannot read the backup history. With `write_only: true` the agent refuses a slot that can read.
 - The control socket is local only: a Unix socket readable only by the agent's user, or a named pipe for the agent's user and Administrators. It is never exposed to the network. The CLI finds it through the same configuration.
 - The TCP health port is for probes and Prometheus; no control action is ever reachable over the network.
+
+## Schedules
+
+```yaml
+targets:
+  prod-pg:
+    engine: postgres
+    schedule:
+      backup: "daily 02:00"
+      verify: "weekly sun 04:00"   # needs a full key slot: see below
+      prune:  "after backup"
+    timezone: Africa/Lagos
+```
+
+Each job takes one of these forms:
+
+| Form | Runs |
+| --- | --- |
+| `daily HH:MM` | Every day at that local time |
+| `weekly <day> HH:MM` | Once a week; `<day>` is `mon` … `sun` |
+| `every <duration>` | At multiples of the duration, such as `every 6h` (00:00, 06:00, …, UTC) or `every 30m`; at least `1m`, whole minutes, days as `1d` |
+| `after <job>` | Each time that job succeeds; never after a failed run |
+| 5-field cron | Minute, hour, day of month, month, day of week, such as `0 */4 * * *` |
+
+- **Only the lease holder runs schedules**, so with a standby agent each run happens once. Each run is recorded in the repository (`targets/<id>/schedule/`) when it starts and when it ends. A new holder picks up from there: it never repeats a finished run, and runs again one that its predecessor did not finish, if that is still within the grace window.
+- **Jitter:** runs start a fixed offset after their slot, the same for every run of a target but different between targets: below the smaller of 5 minutes and 10% of the interval. `pentym status --live` shows the next run time with it.
+- **No overlap:** a run due while the previous run of the same job is still going is skipped and journaled.
+- **Missed runs:** after downtime, the newest missed run starts once if it is within the grace window (the smaller of 6 hours and half the interval); older ones are never replayed, and a run missed by more is skipped, journaled, and waits for the next slot.
+- **One heavy job at a time** per agent: scheduled jobs, and base backups capture forces after a gap, wait for each other.
+- **Daylight saving:** times of day follow the local clock. A time skipped when clocks go forward runs that much later (02:30 runs at 03:30); a time that happens twice when clocks go back runs once.
+- **Dead-man's switch:** with a timed backup schedule, a target whose newest snapshot is older than 1.5× the interval, and at least the interval plus 1 hour, is reported as overdue ([PTM-8002](../errors/PTM-8002.md)), by the agent and by `pentym status`. Status reads only the repository, so this also covers backups run from cron.
+- Every run and every skip is journaled as `scheduled-<job>`, beside the job's own entry.
+- **Verify and check read backups.** An agent with an agent key slot cannot, so it refuses to start with them in its schedule ([PTM-8003](../errors/PTM-8003.md)); run them from cron or CI with a full slot instead, or give the agent a full slot with `agent.write_only: false`. Scheduled verify runs the `standard` preset; scheduled check reads a 5% sample of the target's data.
+- **Prune** is not available in this version: a prune schedule is accepted, and each of its runs is skipped and journaled.
 
 ## Includes
 

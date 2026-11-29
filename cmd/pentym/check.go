@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -12,6 +13,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
 // Message IDs for what check finds (see docs/errors).
@@ -102,25 +104,7 @@ func (a *app) runCheck(cmd *cobra.Command, f *checkFlags, target string) error {
 		}
 	}
 
-	var rep *repo.CheckReport
-	op := beginTargetOp(r, "check", tid, cfg.Repository.Key)
-	err = ops.WithLock(ctx, r, false, func() error {
-		var err error
-		rep, err = r.Check(ctx, repo.CheckOptions{Target: tid, Sample: f.sample / 100, Full: f.full})
-		return err
-	})
-	var integrity error
-	if err == nil && rep.Errors() > 0 {
-		integrity = &msg.Error{Code: msg.ExitIntegrity, Message: msg.Message{
-			Level: msg.LevelFailed, Target: target,
-			Fact:   fmt.Sprintf("check found %d %s in the repository", rep.Errors(), plural(rep.Errors(), "problem", "problems")),
-			Impact: "backups that use these objects may not restore",
-			Next:   "see each message's page with pentym check -v; pentym repo rebuild-index rebuilds an unreadable index",
-		}}
-	}
-	if jerr := finishOp(ctx, op, firstErr(err, integrity)); err == nil && integrity == nil && jerr != nil {
-		return jerr
-	}
+	rep, integrity, err := checkJournaled(ctx, r, target, tid, repo.CheckOptions{Target: tid, Sample: f.sample / 100, Full: f.full}, cfg.Repository.Key)
 	if err != nil {
 		return err
 	}
@@ -153,6 +137,31 @@ func plural(n int, one, many string) string {
 		return one
 	}
 	return many
+}
+
+// checkJournaled checks the repository, or one target (named target, with
+// ID tid), under a shared lock, and journals it. integrity reports the
+// problems found; err is what kept the check from running, or a failure to
+// journal a clean check.
+func checkJournaled(ctx context.Context, r *repo.Repository, target, tid string, o repo.CheckOptions, cred secrets.Ref) (rep *repo.CheckReport, integrity, err error) {
+	op := beginTargetOp(r, "check", tid, cred)
+	err = ops.WithLock(ctx, r, false, func() error {
+		var err error
+		rep, err = r.Check(ctx, o)
+		return err
+	})
+	if err == nil && rep.Errors() > 0 {
+		integrity = &msg.Error{Code: msg.ExitIntegrity, Message: msg.Message{
+			Level: msg.LevelFailed, Target: target,
+			Fact:   fmt.Sprintf("check found %d %s in the repository", rep.Errors(), plural(rep.Errors(), "problem", "problems")),
+			Impact: "backups that use these objects may not restore",
+			Next:   "see each message's page with pentym check -v; pentym repo rebuild-index rebuilds an unreadable index",
+		}}
+	}
+	if jerr := finishOp(ctx, op, firstErr(err, integrity)); err == nil && integrity == nil && jerr != nil {
+		return rep, nil, jerr
+	}
+	return rep, integrity, err
 }
 
 func firstErr(errs ...error) error {

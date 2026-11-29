@@ -172,6 +172,11 @@ func (a *Agent) forceBackup(t Target, log *slog.Logger, why string) {
 			delete(a.forced, t.Name)
 			a.forcedMu.Unlock()
 		}()
+		release, err := a.heavyJob(a.bgCtx)
+		if err != nil {
+			return // stopping
+		}
+		defer release()
 		if _, err := a.o.Backup(a.bgCtx, t); err != nil && a.bgCtx.Err() == nil {
 			log.Error("the forced base backup failed", "error", err)
 		}

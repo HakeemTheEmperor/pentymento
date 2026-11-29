@@ -257,3 +257,44 @@ func TestStatusOneSlot(t *testing.T) {
 		t.Errorf("full_key_slots = %d", rep.FullKeySlots)
 	}
 }
+
+// TestStatusDeadMan (Build Order C27): with a backup schedule, status
+// applies the dead-man's switch from the repository alone, so it covers
+// backups run from cron: quiet while the newest snapshot is within the
+// allowance, critical once it is not.
+func TestStatusDeadMan(t *testing.T) {
+	c := backupEnv(t, "env:K1")
+	cfg, _ := os.ReadFile(c.config)
+	cfg = bytes.Replace(cfg, []byte("  prod-pg:\n    engine: postgres\n"), []byte("  prod-pg:\n    engine: postgres\n    schedule:\n      backup: every 1h\n"), 1)
+	if err := os.WriteFile(c.config, cfg, 0o600); err != nil { // #nosec G703 -- the test's own config
+		t.Fatal(err)
+	}
+	if r := c.runFake("backup", "prod-pg"); r.code != msg.ExitOK {
+		t.Fatalf("backup: %d %s", r.code, r.stderr)
+	}
+	pg := target(t, statusJSON(t, c.runFake("--json", "status")), "prod-pg")
+	if d := pg.DeadMan; d == nil || d.Overdue || d.Schedule != "every 1h" || d.AllowanceSeconds != 2*3600 || d.LastBackup.IsZero() {
+		t.Fatalf("dead_man after a backup = %+v", d)
+	}
+	if mg := target(t, statusJSON(t, c.runFake("--json", "status")), "prod-mg"); mg.DeadMan != nil {
+		t.Errorf("a target without a backup schedule has dead_man %+v", mg.DeadMan)
+	}
+
+	// Three hours on, with no backup since.
+	later := func() time.Time { return time.Now().Add(3 * time.Hour) }
+	run := func(args ...string) result {
+		var stdout, stderr bytes.Buffer
+		a := newApp(strings.NewReader(""), &stdout, &stderr, func(k string) string { return c.env[k] })
+		a.engineFor, a.clock = fakeEngines, later
+		code := a.execute(context.Background(), append([]string{"--config", c.config}, args...))
+		return result{code, stdout.String(), stderr.String()}
+	}
+	r := run("status")
+	if r.code != msg.ExitOK || !regexp.MustCompile(`✗ prod-pg: the last successful backup ended .+, 3h 0m ago; the schedule \(every 1h\) allows 2h 0m\n`).MatchString(r.stderr) ||
+		!strings.Contains(r.stderr, "→ pentym backup prod-pg takes one now") {
+		t.Fatalf("overdue:\nstdout: %s\nstderr: %s", r.stdout, r.stderr)
+	}
+	if d := target(t, statusJSON(t, run("--json", "status")), "prod-pg").DeadMan; d == nil || !d.Overdue {
+		t.Errorf("dead_man when overdue = %+v", d)
+	}
+}

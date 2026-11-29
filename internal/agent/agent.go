@@ -25,6 +25,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/lock"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
 )
 
@@ -79,6 +80,15 @@ type Options struct {
 	// Backup takes a backup of a target now, through the agent's
 	// repository and lock (backup --now); nil refuses.
 	Backup func(ctx context.Context, t Target) (any, error)
+	// Jobs are the scheduled jobs this agent can run (backup, verify,
+	// check, prune); a scheduled job missing here is skipped and
+	// journaled.
+	Jobs map[string]JobFunc
+	// HeavyJobs is how many heavy jobs (scheduled jobs and forced
+	// backups) run at once; zero means scheduler.HeavyJobs.
+	HeavyJobs int
+	// SchedulerClock drives the scheduler; nil means the real clock.
+	SchedulerClock scheduler.Clock
 	// OnLease, if set, is told when this agent gains or loses a target's
 	// lease.
 	OnLease func(target string, held bool, generation uint64)
@@ -101,6 +111,7 @@ type Agent struct {
 	holder  lock.Holder
 	log     *slog.Logger
 	uploads *Pool
+	heavy   *scheduler.Limiter
 	ready   atomic.Bool
 
 	mu      sync.Mutex
@@ -142,12 +153,18 @@ type LiveCapture struct {
 
 // targetLoop is one target's lease loop.
 type targetLoop struct {
-	t      Target
 	lease  *lock.Lease
 	cancel context.CancelFunc
 	done   chan struct{}
+	// reschedule asks the loop to restart the schedules after a reload
+	// changed only them.
+	reschedule chan struct{}
 
-	mu        sync.Mutex
+	mu sync.Mutex
+	// t is the target; a reload that changes only its schedule updates
+	// its config.
+	t         Target
+	sched     *scheduler.Scheduler
 	held      bool
 	gen       uint64
 	heldSince time.Time
@@ -165,7 +182,14 @@ func New(o Options) (*Agent, error) {
 			Next:   "set repository.key to an agent slot (pentym key add --agent), or set agent.write_only: false",
 		}}
 	}
-	return newAgent(o)
+	a, err := newAgent(o)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.checkScheduledJobs(o.Config); err != nil {
+		return nil, err
+	}
+	return a, nil
 }
 
 // newAgent prepares an agent, or catch-up, without the write-only check.
@@ -191,6 +215,12 @@ func newAgent(o Options) (*Agent, error) {
 	if o.HealthInterval == 0 {
 		o.HealthInterval = HealthInterval
 	}
+	if o.HeavyJobs == 0 {
+		o.HeavyJobs = scheduler.HeavyJobs
+	}
+	if o.SchedulerClock == nil {
+		o.SchedulerClock = scheduler.SystemClock
+	}
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
@@ -202,6 +232,7 @@ func newAgent(o Options) (*Agent, error) {
 		holder:   lock.CurrentHolder(ident.User, o.Host, id),
 		log:      o.Telemetry.Component("agent"),
 		uploads:  NewPool(runtime.GOMAXPROCS(0)),
+		heavy:    scheduler.NewLimiter(o.HeavyJobs),
 		targets:  map[string]*targetLoop{},
 		forced:   map[string]bool{},
 		started0: map[string]bool{},
@@ -300,7 +331,7 @@ func (a *Agent) startTarget(name string, c config.Target) error {
 	tl := &targetLoop{
 		t:      Target{Name: name, ID: tid, Config: c},
 		lease:  lock.NewLease(a.o.Repo.Backend(), tid, a.holder, a.o.Clock, a.o.Timings),
-		cancel: cancel, done: make(chan struct{}),
+		cancel: cancel, done: make(chan struct{}), reschedule: make(chan struct{}, 1),
 	}
 	if tl.lease.BestEffort() {
 		a.log.Warn("the storage has no conditional create, so the capture lease is best-effort", "target", name)
@@ -316,11 +347,11 @@ func (a *Agent) stopTarget(ctx context.Context, tl *targetLoop) error {
 	select {
 	case <-tl.done:
 	case <-ctx.Done():
-		return fmt.Errorf("target %s did not stop in time", tl.t.Name)
+		return fmt.Errorf("target %s did not stop in time", tl.target().Name)
 	}
 	// The loop has exited, so the lease is this goroutine's alone.
 	if err := tl.lease.Release(ctx); err != nil {
-		return fmt.Errorf("release the lease of %s: %w", tl.t.Name, err)
+		return fmt.Errorf("release the lease of %s: %w", tl.target().Name, err)
 	}
 	return nil
 }
@@ -344,16 +375,33 @@ func (a *Agent) stopAll(ctx context.Context) error {
 }
 
 // leaseLoop drives a target's lease: it ticks every check interval, starts
-// capture when this agent holds the lease and stops it when the lease is
-// lost or the loop ends.
+// capture and the schedules when this agent holds the lease and stops them
+// when the lease is lost or the loop ends.
 func (a *Agent) leaseLoop(ctx context.Context, tl *targetLoop) {
 	defer close(tl.done)
-	log := a.log.With("target", tl.t.Name)
-	var stopCapture func()
+	log := a.log.With("target", tl.target().Name)
+	var stopCapture, stopSchedules func()
+	startSchedules := func(t Target) {
+		s, stop := a.startSchedules(ctx, t, log)
+		tl.mu.Lock()
+		tl.sched = s
+		tl.mu.Unlock()
+		stopSchedules = stop
+	}
+	stop := func() {
+		// Schedules first: they start no new runs, and cancel those in
+		// progress, before capture stops.
+		stopSchedules()
+		stopCapture()
+		stopCapture, stopSchedules = nil, nil
+		tl.mu.Lock()
+		tl.sched = nil
+		tl.mu.Unlock()
+		a.setHeld(tl, false, 0)
+	}
 	defer func() {
 		if stopCapture != nil {
-			stopCapture()
-			a.setHeld(tl, false, 0)
+			stop()
 		}
 	}()
 	ticker := time.NewTicker(a.o.Timings.Check)
@@ -371,21 +419,35 @@ func (a *Agent) leaseLoop(ctx context.Context, tl *targetLoop) {
 			gen := tl.lease.Generation()
 			log.Info("holding the capture lease", "generation", gen)
 			a.setHeld(tl, true, gen)
-			t := tl.t
+			t := tl.target()
 			t.Generation = gen
 			stopCapture = a.startCapture(ctx, t, log)
+			startSchedules(t)
 		case !may && stopCapture != nil:
-			log.Warn("lost the capture lease; capture stopped")
-			stopCapture()
-			stopCapture = nil
-			a.setHeld(tl, false, 0)
+			log.Warn("lost the capture lease; capture and schedules stopped")
+			stop()
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-tl.reschedule:
+			if stopSchedules != nil {
+				stopSchedules()
+				t := tl.target()
+				t.Generation = tl.lease.Generation()
+				startSchedules(t)
+				log.Info("schedules reloaded")
+			}
 		}
 	}
+}
+
+// target is the loop's target, whose config a reload may change.
+func (tl *targetLoop) target() Target {
+	tl.mu.Lock()
+	defer tl.mu.Unlock()
+	return tl.t
 }
 
 func (a *Agent) setHeld(tl *targetLoop, held bool, gen uint64) {
@@ -399,9 +461,10 @@ func (a *Agent) setHeld(tl *targetLoop, held bool, gen uint64) {
 	if held {
 		v = 1
 	}
-	a.o.Telemetry.Metrics.LeaseHeld.WithLabelValues(tl.t.Name).Set(v)
+	name := tl.target().Name
+	a.o.Telemetry.Metrics.LeaseHeld.WithLabelValues(name).Set(v)
 	if a.o.OnLease != nil {
-		a.o.OnLease(tl.t.Name, held, gen)
+		a.o.OnLease(name, held, gen)
 	}
 }
 
@@ -496,9 +559,10 @@ func (a *Agent) Config() *config.Config {
 	return a.cfg
 }
 
-// ReloadResult says what a reload changed.
+// ReloadResult says what a reload changed. Rescheduled targets changed
+// only their schedules, which apply without restarting capture.
 type ReloadResult struct {
-	Added, Removed, Restarted, Unchanged []string
+	Added, Removed, Restarted, Rescheduled, Unchanged []string
 }
 
 // Reload applies a new configuration without disturbing targets whose
@@ -516,6 +580,9 @@ func (a *Agent) Reload(ctx context.Context, cfg *config.Config) (*ReloadResult, 
 			Level: msg.LevelFailed, Fact: "the new configuration names a different repository; a reload cannot switch repositories",
 			Next: "restart the agent",
 		}}
+	}
+	if err := a.checkScheduledJobs(cfg); err != nil {
+		return nil, err
 	}
 	res := &ReloadResult{}
 	for _, name := range sortedNames(a.cfg.Targets) {
@@ -536,8 +603,17 @@ func (a *Agent) Reload(ctx context.Context, cfg *config.Config) (*ReloadResult, 
 				return res, err
 			}
 			res.Added = append(res.Added, name)
-		case sameTarget(tl.t.Config, nc):
+		case sameTarget(tl.target().Config, nc):
 			res.Unchanged = append(res.Unchanged, name)
+		case scheduleOnly(tl.target().Config, nc):
+			tl.mu.Lock()
+			tl.t.Config = nc
+			tl.mu.Unlock()
+			select {
+			case tl.reschedule <- struct{}{}:
+			default: // one is pending already, and reads the new config
+			}
+			res.Rescheduled = append(res.Rescheduled, name)
 		default:
 			if err := a.stopTarget(ctx, tl); err != nil {
 				return res, err
@@ -549,7 +625,7 @@ func (a *Agent) Reload(ctx context.Context, cfg *config.Config) (*ReloadResult, 
 		}
 	}
 	a.cfg = cfg
-	a.log.Info("configuration reloaded", "added", res.Added, "removed", res.Removed, "restarted", res.Restarted)
+	a.log.Info("configuration reloaded", "added", res.Added, "removed", res.Removed, "restarted", res.Restarted, "rescheduled", res.Rescheduled)
 	return res, nil
 }
 
@@ -573,6 +649,9 @@ type TargetStatus struct {
 	LastError  string    `json:"last_error,omitempty"`
 	// Capture is the newest monitoring reading while this agent captures.
 	Capture *LiveCapture `json:"capture,omitempty"`
+	// Schedule is where the target's schedules stand while this agent
+	// runs them.
+	Schedule *scheduler.Status `json:"schedule,omitempty"`
 }
 
 // Status is the agent's live state, for the control socket.
@@ -600,9 +679,14 @@ func (a *Agent) Status() Status {
 			Name: tl.t.Name, ID: tl.t.ID, Holding: tl.held, Generation: tl.gen, Since: tl.heldSince,
 			BestEffort: tl.lease.BestEffort(), LastError: tl.lastErr,
 		}
+		sched := tl.sched
 		tl.mu.Unlock()
+		if sched != nil {
+			st := sched.Status()
+			ts.Schedule = &st
+		}
 		a.liveMu.Lock()
-		if lc, ok := a.live[tl.t.Name]; ok && ts.Holding {
+		if lc, ok := a.live[ts.Name]; ok && ts.Holding {
 			ts.Capture = &lc
 		}
 		a.liveMu.Unlock()

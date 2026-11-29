@@ -182,7 +182,7 @@ func TestBackupNow(t *testing.T) {
 	if r.code != msg.ExitOK || json.Unmarshal([]byte(r.stdout), &res) != nil || strings.Join(res.Added, ",") != "prod-new" {
 		t.Errorf("reload: exit %d\n%s\n%s", r.code, r.stdout, r.stderr)
 	}
-	if r := c.pentym("agent", "reload"); r.code != msg.ExitOK || !strings.Contains(r.stderr, "agent reloaded: 0 added, 0 removed, 0 restarted, 2 unchanged") {
+	if r := c.pentym("agent", "reload"); r.code != msg.ExitOK || !strings.Contains(r.stderr, "agent reloaded: 0 added, 0 removed, 0 restarted, 0 rescheduled, 2 unchanged") {
 		t.Errorf("second reload: exit %d\n%s", r.code, r.stderr)
 	}
 }
