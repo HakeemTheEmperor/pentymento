@@ -133,13 +133,29 @@ func (o *Verify) point(ctx context.Context, st *verifyState, lv *repo.VerifyLeve
 	lv.Problems = append(lv.Problems, problems...)
 }
 
-// contents is L4: the side instance holds what the inventory recorded at
-// backup time, within tolerance, and its integrity checks pass on a
-// sample of its tables or collections (all of them in deep).
+// contents is L4: the snapshot restored alone, with no log after it
+// replayed, holds what the inventory recorded at backup time, within
+// tolerance, and its integrity checks pass on a sample of its tables or
+// collections (all of them in deep). It is compared at the snapshot's own
+// point: the log replayed since holds every change made after the backup,
+// which no tolerance could allow for. L2's instance is that already when
+// no log follows the snapshot; otherwise L4 restores its own.
 func (o *Verify) contents(ctx context.Context, st *verifyState, lv *repo.VerifyLevel) {
 	share, how := contentsSample, fmt.Sprintf("a %.0f%% sample", contentsSample*100)
 	if o.Preset == PresetDeep {
 		share, how = 1, "all"
+	}
+	if st.side == nil {
+		res, err := o.sideRestore(engine.Point{}, st.s.ID).Run(ctx)
+		if environmental(err) {
+			st.abort = err
+			return
+		}
+		if err != nil {
+			lv.Problems = append(lv.Problems, "the snapshot did not restore on its own: "+secrets.Scrub(err.Error()))
+			return
+		}
+		st.side = res
 	}
 	found, err := o.Engine.VerifyContents(ctx, st.side.Instance, st.s.Inventory, engine.ContentsOptions{Sample: share, Rand: o.Rand})
 	if environmental(err) {
@@ -155,7 +171,7 @@ func (o *Verify) contents(ctx context.Context, st *verifyState, lv *repo.VerifyL
 			lv.Problems = append(lv.Problems, f.Fact)
 		}
 	}
-	lv.Summary = fmt.Sprintf("compared with the inventory recorded at backup time (within %.0f%%); integrity checked on %s of the tables or collections",
+	lv.Summary = fmt.Sprintf("the snapshot restored alone, compared with the inventory recorded at backup time (within %.0f%%); integrity checked on %s of the tables or collections",
 		engine.ContentsTolerance*100, how)
 	if len(st.s.Inventory) == 0 {
 		lv.Summary = fmt.Sprintf("no inventory was recorded at backup time; integrity checked on %s of the tables or collections", how)

@@ -27,15 +27,17 @@ import (
 // stopped, and its contents check and log end are set by the test.
 type sideEngine struct {
 	*restoreEngine
-	base     time.Time // the snapshot's end, as an oplog second
-	mu       sync.Mutex
-	points   []engine.Point
-	opts     []engine.ContentsOptions
-	invs     []string
-	logEnd   *engine.Reached
-	reached  func(p engine.Point) *engine.Reached
-	findings []engine.Finding
-	contErr  error
+	base   time.Time // the snapshot's end, as an oplog second
+	mu     sync.Mutex
+	points []engine.Point
+	opts   []engine.ContentsOptions
+	invs   []string
+	// contentsAt is the point of the restore whose instance L4 checked.
+	contentsAt []engine.Point
+	logEnd     *engine.Reached
+	reached    func(p engine.Point) *engine.Reached
+	findings   []engine.Finding
+	contErr    error
 }
 
 func (*sideEngine) Name() string { return "mongodb" }
@@ -76,6 +78,7 @@ func (e *sideEngine) LogEnd(context.Context, engine.LogSource, engine.BaseBackup
 
 func (e *sideEngine) VerifyContents(_ context.Context, _ instance.Instance, inv json.RawMessage, opts engine.ContentsOptions) ([]engine.Finding, error) {
 	e.opts, e.invs = append(e.opts, opts), append(e.invs, string(inv))
+	e.contentsAt = append(e.contentsAt, e.points[len(e.points)-1])
 	return e.findings, e.contErr
 }
 
@@ -147,8 +150,13 @@ func TestVerifyStandard(t *testing.T) {
 	if !res.Passed || strings.Join(levels, " ") != "L0 L1 L2 L3 L4" || res.ReachedPosition != string(e.logEnd.Position) || !res.ReachedTime.Equal(e.logEnd.Time) {
 		t.Fatalf("result = %+v", res)
 	}
-	if len(e.points) != 1 || !e.points[0].End || len(st.specs) != 1 || !st.inst.stopped.Load() {
-		t.Errorf("restores %+v, instances %d, stopped %v", e.points, len(st.specs), st.inst.stopped.Load())
+	// L2 replays all the log; L4 checks the snapshot restored alone, at
+	// its own point, which the inventory describes.
+	if len(e.points) != 2 || !e.points[0].End || e.points[1] != (engine.Point{}) || len(st.specs) != 2 || !st.allStopped() {
+		t.Errorf("restores %+v, instances %d, all stopped %v", e.points, len(st.specs), st.allStopped())
+	}
+	if len(e.contentsAt) != 1 || e.contentsAt[0] != (engine.Point{}) || st.all[0].stopped.Load() == false {
+		t.Errorf("L4 checked the restore to %+v", e.contentsAt)
 	}
 	if len(e.opts) != 1 || e.opts[0].Sample != contentsSample || e.opts[0].Rand == nil || e.invs[0] != string(s.Inventory) {
 		t.Errorf("contents checked with %+v, inventory %v", e.opts, e.invs)
@@ -185,10 +193,10 @@ func TestVerifyDeep(t *testing.T) {
 		if !res.Passed || len(res.Levels) != 6 || res.Levels[5].Level != LevelRandom || e.opts[0].Sample != 1 {
 			t.Fatalf("result = %+v, contents %+v", res, e.opts)
 		}
-		if len(e.points) != 2 || e.points[1].Time.IsZero() || len(st.specs) != 2 || !st.inst.stopped.Load() {
+		if len(e.points) != 3 || e.points[2].Time.IsZero() || len(st.specs) != 3 || !st.allStopped() {
 			t.Fatalf("restores %+v, instances %d", e.points, len(st.specs))
 		}
-		at := e.points[1].Time
+		at := e.points[2].Time
 		if at.Before(s.End.Truncate(time.Second)) || at.After(e.logEnd.Time) || !strings.Contains(res.Levels[5].Summary, "a random time in the window") {
 			t.Errorf("L5 restored to %s, outside the window from %s to %s: %s", at, s.End, e.logEnd.Time, res.Levels[5].Summary)
 		}

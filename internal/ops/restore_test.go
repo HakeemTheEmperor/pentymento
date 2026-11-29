@@ -72,7 +72,18 @@ func (e *restoreEngine) Restore(ctx context.Context, req engine.RestoreRequest, 
 // fakeStarter starts fake instances and remembers the specs.
 type fakeStarter struct {
 	specs []instance.Spec
-	inst  *fakeInstance
+	inst  *fakeInstance   // the last started
+	all   []*fakeInstance // every one started
+}
+
+// allStopped reports whether every instance started was stopped.
+func (s *fakeStarter) allStopped() bool {
+	for _, i := range s.all {
+		if !i.stopped.Load() {
+			return false
+		}
+	}
+	return true
 }
 
 type fakeInstance struct{ stopped atomic.Bool }
@@ -85,6 +96,7 @@ func (f *fakeInstance) Stop(context.Context) error { f.stopped.Store(true); retu
 func (s *fakeStarter) Start(_ context.Context, spec instance.Spec) (instance.Instance, error) {
 	s.specs = append(s.specs, spec)
 	s.inst = &fakeInstance{}
+	s.all = append(s.all, s.inst)
 	return s.inst, nil
 }
 

@@ -240,6 +240,9 @@ func (o *Verify) level(ctx context.Context, l string, st *verifyState) repo.Veri
 		o.boot(ctx, st, &lv)
 	case LevelPoint:
 		o.point(ctx, st, &lv)
+		if !st.noLog {
+			st.close(ctx) // L4 needs the snapshot alone
+		}
 	case LevelContents:
 		o.contents(ctx, st, &lv)
 		st.close(ctx)
