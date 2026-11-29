@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
+	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
@@ -57,11 +58,47 @@ func (o *Verify) boot(ctx context.Context, st *verifyState, lv *repo.VerifyLevel
 	lv.Summary = "restored into a side instance, with all the log stored after the snapshot replayed"
 }
 
+// canarySlack is how much older than its interval the restored canary
+// may be: an update and its commit take a moment, and the agent may be
+// slow to start one.
+const canarySlack = 30 * time.Second
+
+// canary checks the canary restored into a side instance that stopped
+// replaying at stopped (PRD 7.11): it is not from after then, and, when it
+// was on as the snapshot s was taken and has had an interval to be
+// updated since, it is there and at most its interval and canarySlack
+// older. It returns what it found, for the summary.
+func (o *Verify) canary(ctx context.Context, inst instance.Instance, s *repo.Snapshot, stopped time.Time) (string, []string) {
+	c, ok := o.Engine.(engine.Canarist)
+	if !ok {
+		return "", nil
+	}
+	v, err := c.ReadCanary(ctx, inst, o.Target)
+	if err != nil {
+		return "", []string{"the canary could not be read: " + secrets.Scrub(err.Error())}
+	}
+	every := time.Duration(s.CanaryInterval) * time.Second
+	due := every > 0 && !stopped.Before(s.End.Add(every+canarySlack))
+	switch {
+	case v == nil && due:
+		return "", []string{fmt.Sprintf("the canary was on when snapshot %s was taken (every %s), but the restored instance has none", s.ID, every)}
+	case v == nil:
+		return "", nil
+	case v.Time.After(stopped.Add(time.Second)):
+		return "", []string{fmt.Sprintf("the restored canary is from %s, after where replay stopped, %s",
+			v.Time.Format(time.RFC3339Nano), stopped.UTC().Format(time.RFC3339Nano))}
+	case due && stopped.Sub(v.Time) > every+canarySlack:
+		return "", []string{fmt.Sprintf("the restored canary is from %s, %s before where replay stopped; it is updated every %s, so writes made since are missing, or the agent stopped updating it",
+			v.Time.Format(time.RFC3339Nano), stopped.Sub(v.Time).Round(time.Second), every)}
+	}
+	return fmt.Sprintf("; canary %d from %s", v.Seq, v.Time.Format(time.RFC3339)), nil
+}
+
 // point is L3: the side instance reached the end of the stored log, by
 // position and by the time of the last transaction replayed, as the
 // engine reads them from the log itself. With no log after the snapshot,
 // it reached the snapshot's own end.
-func (o *Verify) point(st *verifyState, lv *repo.VerifyLevel) {
+func (o *Verify) point(ctx context.Context, st *verifyState, lv *repo.VerifyLevel) {
 	r := st.side.Reached
 	if r == nil {
 		lv.Problems = append(lv.Problems, "the side instance did not say where it stopped replaying")
@@ -91,6 +128,9 @@ func (o *Verify) point(st *verifyState, lv *repo.VerifyLevel) {
 	if !want.Time.IsZero() {
 		lv.Summary += ", last transaction at " + want.Time.UTC().Format(time.RFC3339Nano)
 	}
+	note, problems := o.canary(ctx, st.side.Instance, st.s, r.Time)
+	lv.Summary += note
+	lv.Problems = append(lv.Problems, problems...)
 }
 
 // contents is L4: the side instance holds what the inventory recorded at
@@ -163,6 +203,10 @@ func (o *Verify) random(ctx context.Context, st *verifyState, lv *repo.VerifyLev
 	default:
 		lv.Summary = fmt.Sprintf("restored to %s, a random time in the window %s to %s, from snapshot %s; stopped at %s",
 			at.Format(time.RFC3339Nano), w.Start.UTC().Format(time.RFC3339), w.End.UTC().Format(time.RFC3339), res.Snapshot.ID, r.Position)
+		// The canary as of the random time: what was written up to it.
+		note, problems := o.canary(ctx, res.Instance, res.Snapshot, at)
+		lv.Summary += note
+		lv.Problems = append(lv.Problems, problems...)
 	}
 }
 

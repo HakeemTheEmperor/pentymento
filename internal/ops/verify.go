@@ -239,7 +239,7 @@ func (o *Verify) level(ctx context.Context, l string, st *verifyState) repo.Veri
 	case LevelBoot:
 		o.boot(ctx, st, &lv)
 	case LevelPoint:
-		o.point(st, &lv)
+		o.point(ctx, st, &lv)
 	case LevelContents:
 		o.contents(ctx, st, &lv)
 		st.close(ctx)

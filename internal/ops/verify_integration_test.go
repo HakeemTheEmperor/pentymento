@@ -13,11 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/devtools/dbtest"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
 // verifyAll runs each preset on the target's latest snapshot and checks
@@ -41,7 +44,7 @@ func verifyAll(t *testing.T, f *fixture, e engine.Engine, target engine.Target, 
 		}
 		want := map[string]int{PresetStandard: 5, PresetDeep: 6}[preset]
 		if !res.Passed || len(res.Levels) != want || res.ReachedPosition == "" ||
-			!strings.Contains(res.Levels[3].Summary, "reached the end of the stored log") {
+			!strings.Contains(res.Levels[3].Summary, "reached the end of the stored log") || !strings.Contains(res.Levels[3].Summary, "; canary ") {
 			t.Fatalf("verify %s = %+v", preset, res)
 		}
 		if preset == PresetDeep && !strings.Contains(res.Levels[5].Summary, "a random time in the window") {
@@ -50,6 +53,24 @@ func verifyAll(t *testing.T, f *fixture, e engine.Engine, target engine.Target, 
 	}
 	if v, err := f.admin(t).Verified(context.Background(), target.ID); err != nil || len(v) != 1 {
 		t.Errorf("verified = %+v, %v", v, err)
+	}
+}
+
+// canaryWriter updates a target's canary as the agent does, checking it
+// counts up.
+func canaryWriter(t *testing.T, e engine.Canarist, target engine.Target) func() {
+	t.Helper()
+	var last int64
+	return func() {
+		t.Helper()
+		v, err := e.WriteCanary(context.Background(), target)
+		if err != nil {
+			t.Fatalf("write the canary: %v", err)
+		}
+		if v.Seq != last+1 || v.Time.IsZero() || time.Since(v.Time) > time.Minute {
+			t.Fatalf("canary = %+v after %d", v, last)
+		}
+		last = v.Seq
 	}
 }
 
@@ -64,6 +85,26 @@ func TestPostgresVerify(t *testing.T) {
 			ctx := context.Background()
 			target, eng, dsn, _ := pgServer(t, version)
 			eng.ToolDirs = newestClientTools()
+			cfg, err := pgconn.ParseConfig(dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			target.Config.Database = cfg.Database
+			// The canary's user: at first it cannot create pentym.canary;
+			// with CREATE on the database, it can (docs/reference/config.md).
+			pgSQL(t, dsn, "CREATE ROLE pentym_canary LOGIN PASSWORD 'canary-pw'")
+			cnRef, _ := secrets.ParseRef("env:CN_PW")
+			target.Config.Canary = config.Canary{Enabled: true}
+			target.Config.Credentials.Canary = config.Credential{User: "pentym_canary", Password: cnRef}
+			eng.Resolver = secrets.Resolver{Getenv: func(k string) string {
+				return map[string]string{"BK_PW": "backup-pw", "CN_PW": "canary-pw"}[k]
+			}}
+			if _, err := eng.WriteCanary(ctx, target); err == nil || !strings.Contains(err.Error(), "create pentym.canary") {
+				t.Fatalf("the canary without CREATE on the database: %v", err)
+			}
+			pgSQL(t, dsn, "GRANT CREATE ON DATABASE "+cfg.Database+" TO pentym_canary")
+			canary := canaryWriter(t, eng, target)
+			canary()
 			f := newFixture(t)
 			tid, err := f.repo.PutTargetInfo(ctx, repo.TargetInfo{Name: target.Name, Engine: "postgres"})
 			if err != nil {
@@ -78,15 +119,17 @@ func TestPostgresVerify(t *testing.T) {
 			waitUntil(t, "capture to start", time.Minute, func() bool { return sink.stored() > 0 })
 			b := f.backup(eng)
 			b.Target = target
-			if _, err := b.Run(ctx); err != nil {
-				t.Fatalf("backup: %v", err)
+			if res, err := b.Run(ctx); err != nil || res.Snapshot.CanaryInterval != 60 {
+				t.Fatalf("backup: %+v, %v", res, err)
 			}
+			canary()
 			pgSQL(t, dsn, "CREATE TABLE after_backup (id int PRIMARY KEY, note text)")
 			for i := range 5 {
 				pgSQL(t, dsn, "INSERT INTO after_backup SELECT i, md5(i::text) FROM generate_series("+
 					strconv.Itoa(i*1000+1)+", "+strconv.Itoa(i*1000+1000)+") AS i")
 				time.Sleep(300 * time.Millisecond)
 			}
+			canary()
 			if version == "17" {
 				// The stored WAL ends with a switch on one version, so L3's
 				// expectation after a switch is tried for real too.
@@ -113,6 +156,23 @@ func TestMongoDBVerify(t *testing.T) {
 			mg := dbtest.StartMongoDB(t, version)
 			target, eng, admin := mgServerWith(t, mg, 2000)
 			events := admin.Database("app").Collection("events")
+			// The canary's user can write the pentym database only.
+			if err := admin.Database("admin").RunCommand(ctx, bson.D{{Key: "createUser", Value: "pentym_canary"}, {Key: "pwd", Value: "canary-pw"},
+				{Key: "roles", Value: bson.A{bson.D{{Key: "role", Value: "readWrite"}, {Key: "db", Value: "pentym"}}}}}).Err(); err != nil {
+				t.Fatal(err)
+			}
+			cnRef, _ := secrets.ParseRef("env:CN_PW")
+			target.Config.Canary = config.Canary{Enabled: true}
+			target.Config.Credentials.Canary = config.Credential{User: "pentym_canary", Password: cnRef}
+			getenv := eng.Resolver.Getenv
+			eng.Resolver = secrets.Resolver{Getenv: func(k string) string {
+				if k == "CN_PW" {
+					return "canary-pw"
+				}
+				return getenv(k)
+			}}
+			canary := canaryWriter(t, eng, target)
+			canary()
 			f := newFixture(t)
 			tid, err := f.repo.PutTargetInfo(ctx, repo.TargetInfo{Name: target.Name, Engine: "mongodb"})
 			if err != nil {
@@ -131,9 +191,10 @@ func TestMongoDBVerify(t *testing.T) {
 			waitUntil(t, "capture to store a", time.Minute, func() bool { return !sink.stored().Less(a) })
 			b := f.backup(eng)
 			b.Target = target
-			if _, err := b.Run(ctx); err != nil {
-				t.Fatalf("backup: %v", err)
+			if res, err := b.Run(ctx); err != nil || res.Snapshot.CanaryInterval != 60 {
+				t.Fatalf("backup: %+v, %v", res, err)
 			}
+			canary()
 			for i := 1; i <= 5; i++ {
 				docs := make([]any, 0, 200)
 				for j := range 200 {
@@ -144,6 +205,7 @@ func TestMongoDBVerify(t *testing.T) {
 				}
 				time.Sleep(300 * time.Millisecond)
 			}
+			canary()
 			if _, err := events.InsertOne(ctx, bson.D{{Key: "_id", Value: -1}, {Key: "note", Value: "z"}}); err != nil {
 				t.Fatal(err)
 			}

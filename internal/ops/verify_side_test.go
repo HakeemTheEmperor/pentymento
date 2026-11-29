@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
@@ -82,18 +83,31 @@ func (e *sideEngine) VerifyContents(_ context.Context, _ instance.Instance, inv 
 // after the snapshot, from its end to 60 seconds later.
 func sideFixture(t *testing.T) (*fixture, *sideEngine, *fakeStarter, *repo.Snapshot) {
 	t.Helper()
+	return sideFixtureWith(t, false, 60)
+}
+
+// sideFixtureWith is sideFixture with the canary on as the snapshot is
+// taken, or not, and the oplog stored to span seconds after it.
+func sideFixtureWith(t *testing.T, canary bool, span int64) (*fixture, *sideEngine, *fakeStarter, *repo.Snapshot) {
+	t.Helper()
 	f := newFixture(t)
 	base := time.Now().Truncate(time.Second)
 	e := &sideEngine{restoreEngine: &restoreEngine{fakeEngine: &fakeEngine{baseSize: 1 << 20, seed: 9}, be: f.be}, base: base}
-	s := f.backedUp(t, e)
+	b := f.backup(e)
+	b.Target.Config.Canary = config.Canary{Enabled: canary}
+	br, err := b.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := br.Snapshot
 	r := f.admin(t)
-	for _, b := range [][2]int64{{-1, 5}, {6, 60}} {
+	for _, b := range [][2]int64{{-1, 5}, {6, span}} {
 		first, last := repo.OplogTS{T: uint32(base.Unix() + b[0]), I: 1}, repo.OplogTS{T: uint32(base.Unix() + b[1]), I: 1} // #nosec G115 -- test times
 		if err := r.PutOplogBatch(context.Background(), s.Target, first, last, []byte("entries")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	end := &engine.Reached{Position: engine.Position(e.pos(60)), Time: base.Add(60 * time.Second).UTC()}
+	end := &engine.Reached{Position: engine.Position(e.pos(span)), Time: base.Add(time.Duration(span) * time.Second).UTC()}
 	e.logEnd = end
 	e.reached = func(p engine.Point) *engine.Reached {
 		switch {
@@ -317,4 +331,89 @@ type contentsEngine struct{ *restoreEngine }
 
 func (*contentsEngine) VerifyContents(context.Context, instance.Instance, json.RawMessage, engine.ContentsOptions) ([]engine.Finding, error) {
 	return nil, nil
+}
+
+// canaryEngine is the side engine with a canary in its side instances:
+// value says what a side instance stopped at stopped holds.
+type canaryEngine struct {
+	*sideEngine
+	value func(stopped time.Time) *engine.CanaryValue
+	reads int
+}
+
+func (*canaryEngine) WriteCanary(context.Context, engine.Target) (*engine.CanaryValue, error) {
+	return nil, errors.New("not in this test")
+}
+
+func (e *canaryEngine) ReadCanary(context.Context, instance.Instance, engine.Target) (*engine.CanaryValue, error) {
+	e.reads++
+	stopped := e.logEnd.Time
+	if n := len(e.points); n > 0 && !e.points[n-1].Time.IsZero() {
+		stopped = e.points[n-1].Time
+	}
+	return e.value(stopped), nil
+}
+
+// TestVerifyCanary: the restored canary is checked at L3 and L5 (PRD
+// 7.11). Once the canary has had an interval since a snapshot taken with
+// it on, it must be there and recent; it may never be from after where
+// replay stopped; with the canary off, its absence or age says nothing.
+func TestVerifyCanary(t *testing.T) {
+	ago := func(d time.Duration) func(time.Time) *engine.CanaryValue {
+		return func(stopped time.Time) *engine.CanaryValue { return &engine.CanaryValue{Seq: 7, Time: stopped.Add(-d)} }
+	}
+	none := func(time.Time) *engine.CanaryValue { return nil }
+	for _, tt := range []struct {
+		name   string
+		on     bool
+		span   int64 // seconds of oplog after the snapshot
+		preset string
+		value  func(time.Time) *engine.CanaryValue
+		level  string // the level that fails, or "" to pass
+		want   string
+	}{
+		{"recent", true, 600, PresetStandard, ago(40 * time.Second), "", "canary 7 from"},
+		{"stale", true, 600, PresetStandard, ago(5 * time.Minute), LevelPoint, "it is updated every 1m0s"},
+		{"missing", true, 600, PresetStandard, none, LevelPoint, "but the restored instance has none"},
+		{"from after the stop", true, 600, PresetStandard, ago(-5 * time.Second), LevelPoint, "after where replay stopped"},
+		{"not due yet", true, 60, PresetStandard, none, "", "reached the end of the stored log"},
+		{"not due, but stale is fine too", true, 60, PresetStandard, ago(time.Hour), "", "canary 7 from"},
+		{"off: missing", false, 600, PresetStandard, none, "", "reached the end of the stored log"},
+		{"off: stale", false, 600, PresetStandard, ago(time.Hour), "", "canary 7 from"},
+		{"off: still never from after the stop", false, 600, PresetStandard, ago(-time.Minute), LevelPoint, "after where replay stopped"},
+		{"L5: from after the random time", false, 60, PresetDeep, func(stopped time.Time) *engine.CanaryValue {
+			return &engine.CanaryValue{Seq: 3, Time: stopped.Add(time.Minute)}
+		}, LevelRandom, "after where replay stopped"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, se, st, s := sideFixtureWith(t, tt.on, tt.span)
+			if tt.on != (s.CanaryInterval == 60) {
+				t.Fatalf("the snapshot records canary interval %d", s.CanaryInterval)
+			}
+			e := &canaryEngine{sideEngine: se, value: tt.value}
+			if tt.level == LevelRandom {
+				// Fine at the end of the log; wrong at the random time.
+				e.value = func(stopped time.Time) *engine.CanaryValue {
+					if stopped.Equal(se.logEnd.Time) {
+						return &engine.CanaryValue{Seq: 9, Time: stopped}
+					}
+					return tt.value(stopped)
+				}
+			}
+			res, err := f.sideVerify(t, e, st, tt.preset, 6).Run(context.Background())
+			if tt.level == "" {
+				if err != nil || !res.Passed || !strings.Contains(res.Levels[3].Summary, tt.want) {
+					t.Fatalf("Run = %+v, %v; want a pass with %q", res, err, tt.want)
+				}
+				return
+			}
+			var me *msg.Error
+			if !errors.As(err, &me) || res == nil || res.Levels[len(res.Levels)-1].Level != tt.level || !strings.Contains(me.Message.Fact, tt.want) {
+				t.Fatalf("Run = %+v, %v; want a failure at %s with %q", res, err, tt.level, tt.want)
+			}
+			if v := f.verified(t, s.Target); len(v) != 0 {
+				t.Errorf("marked verified: %+v", v)
+			}
+		})
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPostgresTarget(t *testing.T) {
@@ -134,6 +135,53 @@ targets:
 		{"mongodb", "slot: s1", "target t: slot is for postgres targets; a mongodb target sets its connection in uri"},
 	} {
 		dir := files(t, map[string]string{"config.yaml": "targets:\n  t:\n    engine: " + tt.engine + "\n    " + tt.yaml + "\n"})
+		_, err := Load(filepath.Join(dir, "config.yaml"), nil)
+		wantConfigError(t, err, IDInvalid, tt.want)
+	}
+}
+
+// TestCanary: the canary is off unless enabled, updates every minute
+// unless told otherwise, and needs a user to write as.
+func TestCanary(t *testing.T) {
+	dir := files(t, map[string]string{"config.yaml": `
+targets:
+  prod-pg:
+    engine: postgres
+    canary:
+      enabled: true
+      interval: 30s
+    credentials:
+      canary:
+        user: pentym_canary
+        password: env:PG_CANARY_PW
+  prod-mg:
+    engine: mongodb
+    uri: mongodb://db1/?authMechanism=MONGODB-X509&tls=true
+    canary: {enabled: true}
+  other:
+    engine: postgres
+`})
+	c, err := Load(filepath.Join(dir, "config.yaml"), []string{"PENTYM_TARGETS__OTHER__CANARY__INTERVAL=2m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, mg, other := c.Targets["prod-pg"], c.Targets["prod-mg"], c.Targets["other"]
+	if !pg.Canary.Enabled || pg.Canary.Every() != 30*time.Second || pg.Credentials.Canary.User != "pentym_canary" ||
+		pg.Credentials.Canary.Password.String() != "env:PG_CANARY_PW" {
+		t.Errorf("prod-pg = %+v", pg)
+	}
+	if !mg.Canary.Enabled || mg.Canary.Every() != time.Minute {
+		t.Errorf("prod-mg = %+v", mg.Canary)
+	}
+	if other.Canary.Enabled || other.Canary.Every() != 2*time.Minute {
+		t.Errorf("other = %+v", other.Canary)
+	}
+	for _, tt := range []struct{ yaml, want string }{
+		{"targets:\n  p:\n    engine: postgres\n    canary: {enabled: true}\n", "the canary is enabled but credentials.canary.user is not set"},
+		{"targets:\n  m:\n    engine: mongodb\n    canary: {enabled: true}\n", "the canary is enabled but credentials.canary.user is not set"},
+		{"targets:\n  p:\n    engine: postgres\n    canary: {interval: 5s}\n", "canary.interval must be at least 10s, not 5s"},
+	} {
+		dir := files(t, map[string]string{"config.yaml": tt.yaml})
 		_, err := Load(filepath.Join(dir, "config.yaml"), nil)
 		wantConfigError(t, err, IDInvalid, tt.want)
 	}

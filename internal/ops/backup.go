@@ -116,6 +116,9 @@ func (b *Backup) Run(ctx context.Context) (res *BackupResult, err error) {
 			s.EngineVersion, s.Method, s.SystemID = bb.EngineVersion, bb.Method, bb.SystemID
 			s.StartPosition, s.EndPosition, s.Timeline = string(bb.Start), string(bb.End), bb.Timeline
 			s.WALSegmentSize = bb.WALSegmentSize
+			if c := b.Target.Config.Canary; c.Enabled {
+				s.CanaryInterval = int64(c.Every() / time.Second)
+			}
 		})
 		res.Snapshot, res.Stats, err = sw.Commit()
 		if err == nil && len(bb.Catalog) > 0 {

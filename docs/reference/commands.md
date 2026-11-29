@@ -118,6 +118,7 @@ Checks what pentym needs on this machine and prints one row per check:
 | `docker` | Whether the Docker daemon is reachable, and its version |
 | `instance providers` | The `instance_provider` order and what each can start |
 | `repository` | The repository's storage (a local directory or an S3 bucket), its capabilities, and a conditional-create test compared with what `init` recorded |
+| `canary <target>` | Whether the target's canary is on, how often the agent updates it and as whom. doctor does not write to production |
 
 With a target, only that target's engine is checked; otherwise the engines of the configured targets, or both when none is configured. Missing tools are failures when targets are configured, warnings otherwise. `doctor` exits with code 1 when a check fails; warnings alone exit 0. Connection and privilege checks for each target come with the engines.
 
@@ -364,6 +365,11 @@ Proves that a target's latest snapshot, or `--snapshot <id>`, restores, at the l
 | L3 recovery point | the side instance reached exactly where the stored log ends, which pentym reads from the log itself. Postgres: `pg_last_wal_replay_lsn()` is the end of the last complete WAL record, and `pg_last_xact_replay_timestamp()` the time of the last commit or abort in the last two stored segments, when they hold one. MongoDB: the last oplog entry applied is the last one stored, by timestamp and wall time. With no log after the snapshot, the snapshot's own end |
 | L4 contents | the side instance holds what the inventory recorded at backup time: every database, with its tables (Postgres), or collections and views (MongoDB), within 10% or 1, and its estimated rows or documents within 10% or 1,000, whichever is more (the log replayed since the backup moves them). Then `pg_amcheck` (heap and B-tree indexes, creating the `amcheck` extension in the side instance) or `validate` checks a random 10% of the tables or collections, at least one, or all of them in `deep` |
 | L5 random point | a restore to a random time in the target's point-in-time window (as `pentym status` shows it) works and stops before that time, which proves the log continuous there. A target with no window has nothing to test, and passes |
+
+**The canary** (opt-in: `targets.<name>.canary`, see [config](config.md)). While it captures a target with the canary on, the agent updates a one-row `pentym.canary` table or collection every interval (default 60 seconds), as `credentials.canary`: a number that grows by one, and the server's clock. A failed update is logged once, and again when updates work; it never stops capture. Each snapshot records whether the canary was on. Verify then reads the restored canary at L3, where replay stopped at the end of the stored log, and at L5, at the random time:
+
+- it must not be from after where replay stopped, whether or not the canary is on;
+- if the canary was on when the snapshot was taken, and replay stopped at least an interval and 30 seconds after the snapshot, it must be there, and at most an interval and 30 seconds older than where replay stopped. A stale canary means writes made after it are missing from the stored log, or the agent stopped updating it.
 
 | Preset | Levels |
 | --- | --- |

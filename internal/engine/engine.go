@@ -376,6 +376,25 @@ func WithinTolerance(got, want, slack int64) bool {
 	return diff <= max(int64(float64(max(want, 0))*ContentsTolerance), slack)
 }
 
+// CanaryValue is the canary's content: a number that grows by one with
+// every update, and the server's clock when it was written.
+type CanaryValue struct {
+	Seq  int64
+	Time time.Time
+}
+
+// Canarist is an engine that keeps the optional canary (PRD 7.11): a
+// one-row pentym.canary table or collection the agent updates in
+// production, which verify reads back from a side instance.
+type Canarist interface {
+	// WriteCanary updates the target's canary as credentials.canary,
+	// creating it if it is missing, and returns what it wrote.
+	WriteCanary(ctx context.Context, t Target) (*CanaryValue, error)
+	// ReadCanary reads the canary from a side instance restored from t's
+	// backups; nil when it has none.
+	ReadCanary(ctx context.Context, inst instance.Instance, t Target) (*CanaryValue, error)
+}
+
 // LogEnder is an engine that can tell, from the stored log alone, where
 // replaying all of it after a snapshot must reach, for verify L3: the
 // position and the time a side instance reports after replaying it.
