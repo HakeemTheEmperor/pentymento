@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pglogrepl"
+
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine/postgres/walrec"
 )
@@ -282,6 +284,25 @@ func TestDetectorRefresh(t *testing.T) {
 	}
 }
 
+// TestDetectorFrom: capture streams from the start of a segment, so the
+// detector sees commits from before the position capture starts at; they
+// are not events.
+func TestDetectorFrom(t *testing.T) {
+	d, sink, _, _ := detFixture(t, catalog(commitTime))
+	recs := [][]byte{
+		commitRec(101, commitTime, []walrec.Locator{loc(16431)}, 16431),
+		commitRec(102, commitTime.Add(time.Second), []walrec.Locator{loc(16431)}, 16431),
+	}
+	wal := onePage(t, 0xD113, recs...)
+	d.from = uint64(bytes.Index(wal, recs[1])) // #nosec G115 -- an offset
+	d.feed(context.Background(), 0, wal)
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.events) != 1 || sink.events[0].XID != "102" {
+		t.Errorf("events = %+v, want only transaction 102's", sink.events)
+	}
+}
+
 // TestDetectorStreams: a stream starting inside a page decodes from the
 // next page; WAL of an unknown version turns detection off without
 // stopping anything.
@@ -357,5 +378,25 @@ func TestDetectorReadTimes(t *testing.T) {
 	a, b := timedCatalog(commitTime, commitTime, gone), timedCatalog(truncAt, truncAt.Add(time.Second), gone)
 	if _, da, _ := a.encode(); func() bool { _, db, _ := b.encode(); return da != db }() {
 		t.Error("the same catalog read at another time counts as a change")
+	}
+}
+
+// TestDetectFrom: detection starts at the checkpoint, or on a first start
+// at the server's WAL position, not at a new slot's start, which is the
+// last checkpoint's redo point and can come before commits made before
+// capture started.
+func TestDetectFrom(t *testing.T) {
+	for _, tt := range []struct {
+		from           engine.Position
+		start, current pglogrepl.LSN
+		want           uint64
+	}{
+		{"", 0x0A000028, 0x0A7C0000, 0x0A7C0000},             // a new slot, from the last checkpoint's redo point
+		{"", 0x0A000028, 0x0A000028, 0x0A000028},             // nothing written since
+		{"1/0/0A000028", 0x0A000028, 0x0D000000, 0x0A000028}, // a checkpoint
+	} {
+		if got := detectFrom(tt.from, tt.start, tt.current); got != tt.want {
+			t.Errorf("detectFrom(%q, %s, %s) = %X, want %X", tt.from, tt.start, tt.current, got, tt.want)
+		}
 	}
 }

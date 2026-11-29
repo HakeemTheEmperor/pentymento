@@ -142,6 +142,7 @@ var implemented = map[string]bool{
 	"pentym catch-up":           true,
 	"pentym status":             true,
 	"pentym restore":            true,
+	"pentym events":             true,
 }
 
 func TestStubsAreNotImplemented(t *testing.T) {

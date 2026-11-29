@@ -60,7 +60,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.agentCommand(),
 		a.catchUpCommand(),
 		a.restoreCommand(),
-		eventsCommand(),
+		a.eventsCommand(),
 		a.listCommand(),
 		a.statusCommand(),
 		verifyCommand(),
@@ -122,13 +122,6 @@ func group(use, short string, ex ...string) *cobra.Command {
 			return newUsageError(cmd, fmt.Sprintf("%s needs a subcommand: %s", cmd.CommandPath(), strings.Join(names, ", ")))
 		},
 	}
-}
-
-func eventsCommand() *cobra.Command {
-	c := stub("events <target>", "List detected destructive events", args("<target>"),
-		"List events on prod-pg in the last 2 hours", "pentym events prod-pg --since 2h")
-	c.Flags().String("since", "", "show events from this long ago, such as 2h")
-	return c
 }
 
 func verifyCommand() *cobra.Command {

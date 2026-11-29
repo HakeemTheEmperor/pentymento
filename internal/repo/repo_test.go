@@ -332,6 +332,28 @@ func TestEvents(t *testing.T) {
 	if len(recent) != 1 || recent[0].XID != "8812" {
 		t.Errorf("Events since = %+v", recent)
 	}
+	// Numbered from the oldest stored event, whatever --since shows.
+	if all[0].Number != 1 || all[1].Number != 2 || recent[0].Number != 2 || recent[0].ID != all[1].ID || all[0].ID == "" || all[0].ID == all[1].ID {
+		t.Errorf("numbers and IDs = %d %q, %d %q; since: %d %q", all[0].Number, all[0].ID, all[1].Number, all[1].ID, recent[0].Number, recent[0].ID)
+	}
+	// A newer event keeps the numbers; an older one, arriving late, shifts
+	// those after it, and the ID does not change.
+	_, _ = f.repo.PutEvent(ctx, Event{Target: tid, Type: "DROP DATABASE", Object: "app", Time: t0.Add(time.Hour)})
+	if e, err := f.repo.FindEvent(ctx, tid, "2"); err != nil || e.XID != "8812" || e.Number != 2 {
+		t.Errorf("FindEvent(2) = %+v, %v", e, err)
+	}
+	if e, err := f.repo.FindEvent(ctx, tid, "3"); err != nil || e.Type != "DROP DATABASE" {
+		t.Errorf("FindEvent(3) = %+v, %v", e, err)
+	}
+	_, _ = f.repo.PutEvent(ctx, Event{Target: tid, Type: "TRUNCATE", Object: "public.carts", Time: t0.Add(-time.Hour)})
+	if e, err := f.repo.FindEvent(ctx, tid, all[1].ID); err != nil || e.XID != "8812" || e.Number != 3 {
+		t.Errorf("FindEvent(id) = %+v, %v", e, err)
+	}
+	for _, ref := range []string{"0", "5", "-1", "nope", all[1].ID + "0", ""} {
+		if e, err := f.repo.FindEvent(ctx, tid, ref); !errors.Is(err, ErrNoEvent) {
+			t.Errorf("FindEvent(%q) = %+v, %v", ref, e, err)
+		}
+	}
 }
 
 func TestJournal(t *testing.T) {

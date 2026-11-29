@@ -40,6 +40,10 @@ type detector struct {
 	read    func(context.Context) (*Catalog, error)
 	log     *slog.Logger
 	segSize uint64
+	// from is where detection starts (see detectFrom). Capture streams
+	// from earlier, the start of a WAL segment and on a first start the
+	// slot's start; commits before from are not events.
+	from uint64
 
 	dec   *walrec.Decoder
 	off   bool
@@ -284,6 +288,9 @@ func (d *detector) commit(ctx context.Context, c *walrec.Commit) {
 	if dbDrop {
 		delete(d.drops, c.XID)
 	}
+	if c.LSN < d.from {
+		return
+	}
 	if !dbDrop && len(c.Dropped) == 0 && len(c.Stats) == 0 {
 		return // nearly every commit: it removes nothing
 	}
@@ -337,13 +344,14 @@ func (x *detection) stop() {
 
 // startDetection starts event detection for capture when the sink keeps a
 // catalog timeline; without one it is off.
-func (e *Engine) startDetection(ctx context.Context, t engine.Target, sink engine.LogSink, segSize uint64) *detection {
+func (e *Engine) startDetection(ctx context.Context, t engine.Target, sink engine.LogSink, segSize, from uint64) *detection {
 	store, ok := sink.(engine.CatalogStore)
 	if !ok {
 		return nil
 	}
 	read := func(ctx context.Context) (*Catalog, error) { return e.readCatalog(ctx, t) }
 	d := newDetector(t.Name, sink, store, read, e.logger(), segSize)
+	d.from = from
 	if err := d.load(ctx); err != nil {
 		e.logger().Warn("cannot read the catalog timeline; events found before the next catalog read are unnamed",
 			"target", t.Name, "error", err.Error())
