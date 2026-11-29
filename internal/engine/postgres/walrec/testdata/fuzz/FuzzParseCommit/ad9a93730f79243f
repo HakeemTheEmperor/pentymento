@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("000000000\x01\x00\x00\x05\x00\xa7uC\xb3\xec\x00\x00\x7f\x06\x00")
+byte('°')
+int(-110)
