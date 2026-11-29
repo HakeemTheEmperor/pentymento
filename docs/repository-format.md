@@ -21,6 +21,7 @@ targets/<target-id>/info                     the target's name and engine
 targets/<target-id>/checkpoints/<gen>-<seq>  capture checkpoints
 targets/<target-id>/gaps/<time>-<rand>       capture gaps
 targets/<target-id>/verify/<time>-<rand>     verify runs
+targets/<target-id>/schedule/<job>/<gen>-<time>-<rand>  scheduled job state
 events/<target-id>/<time>-<digest>           destructive events
 catalog/<target-id>/<time>                   Postgres catalog timeline snapshots
 heartbeat/agent-<host>/<time>                agent heartbeats
@@ -83,10 +84,11 @@ Every object below is compact JSON, encrypted with the metadata key and bound to
 | Event | `target`, `type` (Postgres: `DROP TABLE`, `TRUNCATE`, `DROP DATABASE`; MongoDB: `drop`, `dropDatabase`, `renameCollection`, `bulk delete`), `object` (a schema-qualified table, a `db.collection`, or a database), `database` (Postgres: the database a table was in), `xid`, `lsn`, `oplog_ts` (MongoDB: the event's oplog timestamp, `seconds:increment`), `position` (where a restore must stop: the commit's LSN, a dropped database's drop record, or the oplog timestamp of the first entry of the event: its command, a dropped database's first collection drop, or a burst's first delete), `time` (the commit's, or the entry's wall time, by the server's clock) |
 | Catalog snapshot | `time` (when the read began, by the server's clock), `databases`: each with `oid`, `name`, `time` (when its relations were read, in a REPEATABLE READ transaction whose view is fixed at that instant, by the server's clock), `tablespace` (its default) and `relations`, each with `oid`, `schema`, `name`, `kind` (`pg_class.relkind`), `parent` (the table an index or TOAST table belongs to), `filenode`, `tablespace` (0 for the database's default). Temporary relations are left out. A new snapshot is written only when the catalog changed |
 | Verify run | `target`, `snapshot`, `preset` (`quick`, `standard` or `deep`), `passed`, `levels`: each with `level` (`L0` to `L5`), `passed`, `summary`, `problems`, `duration_seconds`; `reached_position` and `reached_time` (where a side instance stopped replaying, when one ran), `run_id`, `start`, `end`. Every run is recorded; a snapshot with a passed run is verified. The key's time is when the run ended |
+| Schedule state | `target`, `job` (`backup`, `verify`, `prune` or `check`), `generation` (the writer's capture lease), `slot` (the scheduled time the record is about; for an `after` schedule, the slot of the run it followed), `state` (`running`, `ok`, `failed` or `skipped`), `start`, `end`, `detail` (why a run failed or was skipped, scrubbed of secrets), `last_success` and `last_success_slot` (the newest successful run's end and slot, carried from record to record), `host`, `agent_id`. Written by the lease holder when a run starts and when it ends, and for each skip, and refused like a checkpoint when a newer lease generation exists |
 | Heartbeat | `host`, `agent_id`, `state` (`running` or `stopped`), `time` |
 | Journal entry | `who`, `host`, `operation`, `target`, `run_id`, `credential` (the reference used, never a secret), `start`, `end`, `result` (`ok`, `failed` or `skipped`), `detail` (scrubbed of secrets) |
 
-The newest checkpoint of a target is the last key under its `checkpoints/` prefix: the newest lease generation, then the highest sequence.
+The newest checkpoint of a target is the last key under its `checkpoints/` prefix: the newest lease generation, then the highest sequence. A job's newest schedule state is likewise the last key under its `schedule/<job>/` prefix: the newest generation, then the writer's clock.
 
 ## Chunking
 

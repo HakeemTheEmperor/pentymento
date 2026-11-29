@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -56,6 +57,8 @@ type app struct {
 	// startersFor, set by tests, replaces the instance providers that
 	// start side instances.
 	startersFor func(cfg *config.Config, work string) ops.Starter
+	// clock, set by tests, replaces the clock status judges ages with.
+	clock func() time.Time
 	// tel is the logging and metrics facade for one-shot commands: logs go
 	// to stderr, and only with --debug.
 	tel *telemetry.Telemetry
@@ -98,6 +101,9 @@ func (a *app) setup(cmd *cobra.Command) error {
 		return newUsageError(cmd, err.Error())
 	}
 	a.printer = p
+	if a.clock != nil {
+		p.Now = a.clock
+	}
 	if a.interactive {
 		p.Interactive = true
 	}

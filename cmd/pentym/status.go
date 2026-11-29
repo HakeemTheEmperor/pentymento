@@ -20,6 +20,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 )
 
 func (a *app) statusCommand() *cobra.Command {
@@ -70,9 +71,19 @@ type targetStatusReport struct {
 	Checkpoint     *checkpointReport  `json:"checkpoint,omitempty"`
 	Gaps           []gapReport        `json:"gaps"`
 	LastVerify     *verifyRef         `json:"last_verify"`
-	DeadMan        *struct{}          `json:"dead_man"`
+	DeadMan        *deadManReport     `json:"dead_man"`
 	Live           *agent.LiveCapture `json:"live,omitempty"`
 	CatchUp        *catchUpReport     `json:"catch_up,omitempty"`
+}
+
+// deadManReport is the dead-man's switch for a target with a timed backup
+// schedule.
+type deadManReport struct {
+	Schedule         string    `json:"schedule"`
+	AllowanceSeconds float64   `json:"allowance_seconds"`
+	LastBackup       time.Time `json:"last_backup,omitzero"`
+	Deadline         time.Time `json:"deadline"`
+	Overdue          bool      `json:"overdue"`
 }
 
 // verifyRef is a target's newest verify run.
@@ -291,6 +302,12 @@ func (a *app) targetReport(ts ops.TargetStatus, now time.Time) targetStatusRepor
 	if cp := ts.Checkpoint; cp != nil {
 		tr.Checkpoint = &checkpointReport{Position: cp.Position, Time: cp.Time.UTC()}
 	}
+	if d := ts.DeadMan; d != nil {
+		tr.DeadMan = &deadManReport{Schedule: ts.BackupSchedule, AllowanceSeconds: d.After.Seconds(), Deadline: d.Deadline.UTC(), Overdue: d.Overdue}
+		if ts.LatestSnapshot != nil {
+			tr.DeadMan.LastBackup = ts.LatestSnapshot.End.UTC()
+		}
+	}
 	for _, g := range ts.Gaps {
 		tr.Gaps = append(tr.Gaps, gapReport{From: g.From, To: g.To, Reason: g.Reason, Time: g.Time.UTC()})
 	}
@@ -447,6 +464,16 @@ func (a *app) statusMessages(ts ops.TargetStatus, now time.Time) []msg.Message {
 				a.printer.Time(w.BreakTime), w.Break),
 			Impact: "point-in-time recovery cannot reach before the gap",
 			Next:   "nothing to do: the window grows back as capture continues"})
+	}
+	if d := ts.DeadMan; d != nil && d.Overdue {
+		last := "no backup has succeeded since the repository was created " + a.printer.Time(d.Since)
+		if ts.LatestSnapshot != nil {
+			last = "the last successful backup ended " + a.printer.Time(d.Since)
+		}
+		out = append(out, msg.Message{Level: msg.LevelFailed, ID: scheduler.IDBackupOverdue, Target: ts.Name,
+			Fact:   fmt.Sprintf("%s, %s ago; the schedule (%s) allows %s", last, cliout.Duration(now.Sub(d.Since)), ts.BackupSchedule, cliout.Duration(d.After)),
+			Impact: "scheduled backups are not succeeding, so restores start from an ever older snapshot",
+			Next:   "pentym backup " + ts.Name + " takes one now; the agent's log says why the scheduled ones did not run"})
 	}
 	if v := verifyRefOf(ts.LastVerify); v != nil && !v.Passed {
 		out = append(out, msg.Message{Level: msg.LevelFailed, ID: ops.IDVerifyFailed, Target: ts.Name,

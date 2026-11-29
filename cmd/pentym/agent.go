@@ -18,12 +18,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/agent"
+	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/control"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
 	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
 )
@@ -36,6 +38,9 @@ func (a *app) agentCommand() *cobra.Command {
 			"the capture lease, so exactly one agent captures each target, and it writes a heartbeat to the repository every 30 s. " +
 			"On a graceful stop it finishes within 30 s: it stops capture, writes a final heartbeat and releases its leases, " +
 			"so a standby agent takes over at once.\n\n" +
+			"While it holds a target's lease it also runs the target's schedule (schedule: backup, verify, prune, check, " +
+			"in the target's timezone): runs never overlap, at most one heavy job runs at a time, and every run and skip " +
+			"is journaled. A target with no successful backup within its schedule's allowance is reported as overdue.\n\n" +
 			"It unlocks the repository with repository.key, which should be an agent slot: with agent.write_only on (the " +
 			"default) it refuses a slot that can read backups. On Linux and macOS, SIGHUP reloads the configuration without " +
 			"disturbing targets whose settings did not change.",
@@ -100,7 +105,8 @@ func (a *app) runAgent(ctx context.Context) error {
 		return a.backupReport(t.Name, res), nil
 	}
 	engineFor := func(t agent.Target) (engine.Engine, error) { return a.newEngine(ag.Config(), t.Config) }
-	ag, err = agent.New(agent.Options{Config: cfg, Repo: r, Telemetry: tel, Cleanup: set.CleanLeftovers, Backup: backupNow, Engine: engineFor})
+	jobs := a.scheduledJobs(r, tel, work, func() *config.Config { return ag.Config() }, backupNow)
+	ag, err = agent.New(agent.Options{Config: cfg, Repo: r, Telemetry: tel, Cleanup: set.CleanLeftovers, Backup: backupNow, Engine: engineFor, Jobs: jobs})
 	if err != nil {
 		return err
 	}
@@ -157,6 +163,39 @@ func (a *app) runAgent(ctx context.Context) error {
 	return ag.Run(ctx)
 }
 
+// scheduledJobs are the jobs the agent's scheduler runs (PRD 7.9): backup,
+// verify (the standard preset) and check (a sample of the target's data),
+// each journaled as the one-shot command is. Prune comes with retention;
+// until then a prune schedule is skipped and journaled.
+func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, work string, cfg func() *config.Config,
+	backup func(context.Context, agent.Target) (any, error)) map[string]agent.JobFunc {
+	return map[string]agent.JobFunc{
+		scheduler.JobBackup: func(ctx context.Context, t agent.Target) error {
+			_, err := backup(ctx, t)
+			return err
+		},
+		scheduler.JobVerify: func(ctx context.Context, t agent.Target) error {
+			c := cfg()
+			eng, err := a.newEngine(c, t.Config)
+			if err != nil {
+				return err
+			}
+			o := &ops.Verify{
+				Repo: r, Engine: eng, Target: engine.Target{Name: t.Name, Config: t.Config}, Preset: ops.PresetStandard,
+				Identity: repo.CurrentIdentity(), Credential: c.Repository.Key, Telemetry: tel,
+				Instances: a.starters(c, work), WorkDir: work,
+			}
+			_, err = o.Run(ctx)
+			return err
+		},
+		scheduler.JobCheck: func(ctx context.Context, t agent.Target) error {
+			_, integrity, err := checkJournaled(ctx, r, t.Name, t.ID,
+				repo.CheckOptions{Target: t.ID, Sample: repo.DefaultCheckSample}, cfg().Repository.Key)
+			return firstErr(err, integrity)
+		},
+	}
+}
+
 func (a *app) agentReloadCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "reload",
@@ -187,8 +226,8 @@ func (a *app) agentReloadCommand() *cobra.Command {
 				return a.printer.WriteJSON(res)
 			}
 			a.printer.Message(msg.Message{Level: msg.LevelOK, Fact: fmt.Sprintf(
-				"agent reloaded: %d added, %d removed, %d restarted, %d unchanged",
-				len(res.Added), len(res.Removed), len(res.Restarted), len(res.Unchanged))})
+				"agent reloaded: %d added, %d removed, %d restarted, %d rescheduled, %d unchanged",
+				len(res.Added), len(res.Removed), len(res.Restarted), len(res.Rescheduled), len(res.Unchanged))})
 			return nil
 		},
 	}

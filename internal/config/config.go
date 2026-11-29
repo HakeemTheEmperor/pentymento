@@ -17,7 +17,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
+
+	// Time zone data is built in, so schedules work where the system has
+	// none (Windows, minimal containers).
+	_ "time/tzdata"
 )
 
 // Config is the pentym configuration. Keys are added by the chunks that use
@@ -230,6 +235,68 @@ type Target struct {
 
 	// Canary is the optional canary (PRD 7.11).
 	Canary Canary `yaml:"canary"`
+
+	// Schedule is when the agent runs the target's jobs (PRD 7.9).
+	Schedule Schedule `yaml:"schedule"`
+	// Timezone is the IANA time zone the schedule's times of day are in,
+	// such as Africa/Lagos; empty means UTC, so agents on hosts in
+	// different zones agree on the slots.
+	Timezone string `yaml:"timezone"`
+}
+
+// Schedule is a target's job schedules (PRD 7.9): each is daily HH:MM,
+// weekly <day> HH:MM, every <duration>, after <job>, or a 5-field cron
+// expression. Empty means the agent does not run that job.
+type Schedule struct {
+	Backup string `yaml:"backup"`
+	Verify string `yaml:"verify"`
+	Prune  string `yaml:"prune"`
+	Check  string `yaml:"check"`
+}
+
+// Jobs returns the set schedules, by job name.
+func (s Schedule) Jobs() map[string]string {
+	out := map[string]string{}
+	for job, v := range map[string]string{scheduler.JobBackup: s.Backup, scheduler.JobVerify: s.Verify, scheduler.JobPrune: s.Prune, scheduler.JobCheck: s.Check} {
+		if v != "" {
+			out[job] = v
+		}
+	}
+	return out
+}
+
+// Specs parses the set schedules.
+func (s Schedule) Specs() (map[string]*scheduler.Spec, error) {
+	out := map[string]*scheduler.Spec{}
+	for job, v := range s.Jobs() {
+		spec, err := scheduler.Parse(v)
+		if err != nil {
+			return nil, fmt.Errorf("schedule.%s: %w", job, err)
+		}
+		out[job] = spec
+	}
+	return out, nil
+}
+
+// NeedsFullSlot lists the scheduled jobs that read backups, which an
+// agent with a write-only key slot cannot run: verify and check.
+func (s Schedule) NeedsFullSlot() []string {
+	var out []string
+	if s.Verify != "" {
+		out = append(out, scheduler.JobVerify)
+	}
+	if s.Check != "" {
+		out = append(out, scheduler.JobCheck)
+	}
+	return out
+}
+
+// Location is the target's time zone.
+func (t Target) Location() (*time.Location, error) {
+	if t.Timezone == "" {
+		return time.UTC, nil
+	}
+	return time.LoadLocation(t.Timezone)
 }
 
 // Canary settings (PRD 9.1).
@@ -414,6 +481,9 @@ func (c *Config) validate() error {
 		if err := t.validateCanary(name); err != nil {
 			return err
 		}
+		if err := t.validateSchedule(name); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -429,6 +499,31 @@ func (t Target) validateCanary(name string) error {
 	x509 := t.Engine == "mongodb" && strings.Contains(strings.ToLower(t.URI), "authmechanism=mongodb-x509")
 	if c.Enabled && t.Credentials.Canary.User == "" && !x509 {
 		return fmt.Errorf("target %s: the canary is enabled but credentials.canary.user is not set; it needs a user that can write pentym.canary", name)
+	}
+	return nil
+}
+
+// validateSchedule checks the schedules parse, fire, and chain to a
+// scheduled job without a loop, and that the time zone exists.
+func (t Target) validateSchedule(name string) error {
+	if t.Timezone != "" {
+		if _, err := time.LoadLocation(t.Timezone); err != nil || t.Timezone == "Local" {
+			return fmt.Errorf("target %s: timezone %q is not an IANA time zone, such as Africa/Lagos or Europe/London", name, t.Timezone)
+		}
+	}
+	loc, _ := t.Location()
+	specs, err := t.Schedule.Specs()
+	if err != nil {
+		return fmt.Errorf("target %s: %w", name, err)
+	}
+	if _, err := scheduler.New(scheduler.Options{Specs: specs}); err != nil {
+		return fmt.Errorf("target %s: schedule: %w", name, err)
+	}
+	now := time.Now()
+	for _, job := range scheduler.Jobs {
+		if s := specs[job]; s != nil && s.After() == "" && s.Next(now, loc).IsZero() {
+			return fmt.Errorf("target %s: schedule.%s %q never runs", name, job, s)
+		}
 	}
 	return nil
 }
