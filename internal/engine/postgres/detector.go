@@ -40,12 +40,9 @@ type detector struct {
 	read    func(context.Context) (*Catalog, error)
 	log     *slog.Logger
 	segSize uint64
-	// from is where capture starts: the checkpoint, or where the slot
-	// began holding WAL. Replication streams from the start of its
-	// segment, so commits before it come too: those before a checkpoint
-	// were detected when first captured, and those before the slot was
-	// created were made before pentym watched, with no catalog timeline
-	// yet to name what they dropped. Commits before from are not events.
+	// from is where detection starts (see detectFrom). Capture streams
+	// from earlier, the start of a WAL segment and on a first start the
+	// slot's start; commits before from are not events.
 	from uint64
 
 	dec   *walrec.Decoder

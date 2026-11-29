@@ -211,7 +211,7 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	}
 	name := t.Config.SlotName(t.Name)
 	e.logger().Info("capturing WAL", "target", t.Name, "slot", name, "from", pos.position())
-	det := e.startDetection(ctx, t, sink, segSize, uint64(pos.lsn))
+	det := e.startDetection(ctx, t, sink, segSize, detectFrom(from, pos.lsn, sys.XLogPos))
 	if det != nil {
 		defer det.stop()
 	}
@@ -234,6 +234,19 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 		e.logger().Info("following a new timeline", "target", t.Name, "timeline", next.tl, "from", next.lsn)
 		pos = *next
 	}
+}
+
+// detectFrom is where event detection starts: at the checkpoint, before
+// which events were detected when first captured; or, on a first start,
+// at the server's WAL position as capture starts. A new physical slot
+// holds WAL from the last checkpoint's redo point, which can be well
+// before then: commits in it were made before pentym watched, with no
+// catalog timeline to name what they dropped.
+func detectFrom(from engine.Position, start, current pglogrepl.LSN) uint64 {
+	if from != "" {
+		return uint64(start)
+	}
+	return uint64(max(start, current))
 }
 
 // stream streams one timeline from pos. It returns the next timeline's

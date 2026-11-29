@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pglogrepl"
+
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine/postgres/walrec"
 )
@@ -376,5 +378,25 @@ func TestDetectorReadTimes(t *testing.T) {
 	a, b := timedCatalog(commitTime, commitTime, gone), timedCatalog(truncAt, truncAt.Add(time.Second), gone)
 	if _, da, _ := a.encode(); func() bool { _, db, _ := b.encode(); return da != db }() {
 		t.Error("the same catalog read at another time counts as a change")
+	}
+}
+
+// TestDetectFrom: detection starts at the checkpoint, or on a first start
+// at the server's WAL position, not at a new slot's start, which is the
+// last checkpoint's redo point and can come before commits made before
+// capture started.
+func TestDetectFrom(t *testing.T) {
+	for _, tt := range []struct {
+		from           engine.Position
+		start, current pglogrepl.LSN
+		want           uint64
+	}{
+		{"", 0x0A000028, 0x0A7C0000, 0x0A7C0000},             // a new slot, from the last checkpoint's redo point
+		{"", 0x0A000028, 0x0A000028, 0x0A000028},             // nothing written since
+		{"1/0/0A000028", 0x0A000028, 0x0D000000, 0x0A000028}, // a checkpoint
+	} {
+		if got := detectFrom(tt.from, tt.start, tt.current); got != tt.want {
+			t.Errorf("detectFrom(%q, %s, %s) = %X, want %X", tt.from, tt.start, tt.current, got, tt.want)
+		}
 	}
 }
