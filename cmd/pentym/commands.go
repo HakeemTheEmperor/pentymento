@@ -65,8 +65,9 @@ func (a *app) rootCommand() *cobra.Command {
 		a.statusCommand(),
 		a.verifyCommand(),
 		a.checkCommand(),
-		pruneCommand(),
-		pinCommand(),
+		a.pruneCommand(),
+		a.pinCommand(),
+		a.unpinCommand(),
 		a.dumpCommand(),
 		historyCommand(),
 		a.keyCommand(),
@@ -122,18 +123,6 @@ func group(use, short string, ex ...string) *cobra.Command {
 			return newUsageError(cmd, fmt.Sprintf("%s needs a subcommand: %s", cmd.CommandPath(), strings.Join(names, ", ")))
 		},
 	}
-}
-
-func pruneCommand() *cobra.Command {
-	return stub("prune", "Apply the retention policy", args(),
-		"Show what would be deleted, then confirm", "pentym prune")
-}
-
-func pinCommand() *cobra.Command {
-	c := stub("pin <snapshot>", "Keep a snapshot until it is unpinned", args("<snapshot>"),
-		"Pin a snapshot before a migration", `pentym pin <snapshot> --reason "pre-migration"`)
-	c.Flags().String("reason", "", "why the snapshot is pinned")
-	return c
 }
 
 func historyCommand() *cobra.Command {

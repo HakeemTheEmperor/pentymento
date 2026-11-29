@@ -30,7 +30,7 @@ targets:
 	if got := tg.Schedule.Jobs(); len(got) != len(want) || got["backup"] != want["backup"] || got["check"] != want["check"] {
 		t.Errorf("schedule = %v, want %v", got, want)
 	}
-	if got := tg.Schedule.NeedsFullSlot(); !slices.Equal(got, []string{"verify", "check"}) {
+	if got := tg.Schedule.NeedsFullSlot(); !slices.Equal(got, []string{"verify", "prune", "check"}) {
 		t.Errorf("NeedsFullSlot = %v", got)
 	}
 	loc, err := tg.Location()

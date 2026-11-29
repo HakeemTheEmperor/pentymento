@@ -74,6 +74,10 @@ func (r *Repository) BeginOperation(id Identity, operation, target, runID string
 	}}
 }
 
+// Note sets the detail of a successful operation, such as what a prune
+// deleted; a failure's error replaces it.
+func (o *Operation) Note(detail string) { o.entry.Detail = secrets.Scrub(detail) }
+
 // Finish records the operation's end. A nil err is a success; detail is
 // scrubbed of secrets before it is stored.
 func (o *Operation) Finish(ctx context.Context, result string, err error) error {

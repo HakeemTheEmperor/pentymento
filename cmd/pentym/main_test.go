@@ -144,6 +144,9 @@ var implemented = map[string]bool{
 	"pentym restore":            true,
 	"pentym events":             true,
 	"pentym verify":             true,
+	"pentym prune":              true,
+	"pentym pin":                true,
+	"pentym unpin":              true,
 }
 
 func TestStubsAreNotImplemented(t *testing.T) {
@@ -233,7 +236,7 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestJSONError(t *testing.T) {
-	r := pentym(t, "--json", "prune")
+	r := pentym(t, "--json", "history", "prod-pg")
 	if r.code != msg.ExitNotImplemented {
 		t.Fatalf("exit code = %d", r.code)
 	}
@@ -246,7 +249,7 @@ func TestJSONError(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
 		t.Fatalf("stdout is not one JSON document: %v\n%s", err, r.stdout)
 	}
-	want := map[string]string{"message": "pentym prune is not implemented in this build", "next": "pentym --help"}
+	want := map[string]string{"message": "pentym history is not implemented in this build", "next": "pentym --help"}
 	if len(doc.Error) != len(want) || doc.Error["message"] != want["message"] || doc.Error["next"] != want["next"] {
 		t.Errorf("error document = %v, want %v", doc.Error, want)
 	}
@@ -261,18 +264,18 @@ func TestJSONError(t *testing.T) {
 
 func TestOutputModes(t *testing.T) {
 	// ASCII fallback.
-	r := pentym(t, "--ascii", "prune")
-	if r.stderr != "FAIL pentym prune is not implemented in this build\n-> pentym --help\n" {
+	r := pentym(t, "--ascii", "history", "prod-pg")
+	if r.stderr != "FAIL pentym history is not implemented in this build\n-> pentym --help\n" {
 		t.Errorf("--ascii stderr = %q", r.stderr)
 	}
 	// Forced colour on a non-terminal.
-	r = pentym(t, "--color=always", "prune")
-	if r.stderr != "\x1b[31m✗\x1b[0m pentym prune is not implemented in this build\n→ \x1b[1mpentym --help\x1b[0m\n" {
+	r = pentym(t, "--color=always", "history", "prod-pg")
+	if r.stderr != "\x1b[31m✗\x1b[0m pentym history is not implemented in this build\n→ \x1b[1mpentym --help\x1b[0m\n" {
 		t.Errorf("--color=always stderr = %q", r.stderr)
 	}
 	// Quiet still shows errors.
-	r = pentym(t, "-q", "prune")
-	if !strings.HasPrefix(r.stderr, "✗ pentym prune") {
+	r = pentym(t, "-q", "history", "prod-pg")
+	if !strings.HasPrefix(r.stderr, "✗ pentym history") {
 		t.Errorf("-q hid the error: %q", r.stderr)
 	}
 }

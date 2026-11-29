@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/backend"
 	"github.com/HakeemTheEmperor/pentymento/internal/cliout"
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
@@ -90,6 +91,7 @@ func (a *app) runDoctor(ctx context.Context, target string) error {
 	checks = append(checks, dockerCheck)
 	checks = append(checks, doctorProviders(cfg, engines, versions, dockerOK))
 	checks = append(checks, a.doctorRepository(ctx, cfg))
+	checks = append(checks, a.doctorBucket(ctx, cfg)...)
 	checks = append(checks, doctorCanaries(cfg, target)...)
 
 	failed := 0
@@ -342,6 +344,53 @@ func (a *app) doctorRepository(ctx context.Context, cfg *config.Config) doctorCh
 			where, yesNo(caps.StrongConsistency), yesNo(caps.ObjectLock))
 	}
 	return c
+}
+
+// doctorBucket checks an S3 bucket's settings against the retention
+// policy (PRD 7.10): an Object Lock default retention longer than the PITR
+// window makes prune's deletes fail, and lifecycle rules can expire or
+// move repository objects behind pentym's back.
+func (a *app) doctorBucket(ctx context.Context, cfg *config.Config) []doctorCheck {
+	if !cfg.Repository.S3.IsSet() {
+		return nil
+	}
+	lockCheck := doctorCheck{Check: "bucket object lock"}
+	lcCheck := doctorCheck{Check: "bucket lifecycle rules"}
+	be, err := a.openBackend(ctx, cfg)
+	if err != nil {
+		return nil // the repository check reports it
+	}
+	bi, ok := be.(backend.BucketInspector)
+	if !ok {
+		return nil
+	}
+	st, err := bi.BucketSettings(ctx)
+	if err != nil {
+		lockCheck.Status, lockCheck.Result = "warning", "could not read the bucket's settings: "+err.Error()
+		lockCheck.Next = "give pentym s3:GetBucketObjectLockConfiguration and s3:GetLifecycleConfiguration, or check the settings by hand"
+		return []doctorCheck{lockCheck}
+	}
+	window := cfg.Retention.Window()
+	switch {
+	case st.LockRetention == 0:
+		lockCheck.Status, lockCheck.Result = "ok", "no default retention"
+	case st.LockRetention > window:
+		lockCheck.Status = "warning"
+		lockCheck.Result = fmt.Sprintf("%s retention of %s is longer than retention.pitr_window (%s): prune's deletes of older log segments, snapshots and packs fail until it ends",
+			st.LockMode, cliout.Duration(st.LockRetention), cliout.Duration(window))
+		lockCheck.Next = "shorten the bucket's default retention to the PITR window or less, or lengthen the window; see docs/errors/PTM-3008"
+	default:
+		lockCheck.Status = "ok"
+		lockCheck.Result = fmt.Sprintf("%s retention of %s, within retention.pitr_window (%s)", st.LockMode, cliout.Duration(st.LockRetention), cliout.Duration(window))
+	}
+	if len(st.Lifecycle) == 0 {
+		lcCheck.Status, lcCheck.Result = "ok", "none expires or moves repository objects"
+	} else {
+		lcCheck.Status = "warning"
+		lcCheck.Result = strings.Join(st.Lifecycle, "; ") + "; this can delete or hide backups behind pentym's back"
+		lcCheck.Next = "limit the rules to other prefixes, or remove them and let pentym prune apply retention; see docs/errors/PTM-3009"
+	}
+	return []doctorCheck{lockCheck, lcCheck}
 }
 
 func yesNo(b bool) string {

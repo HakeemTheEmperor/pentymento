@@ -37,6 +37,17 @@ type Server struct {
 	// Fault, if set, may answer a request instead of the server: it
 	// returns true when it wrote a response. Set it before requests start.
 	Fault func(w http.ResponseWriter, r *http.Request) bool
+	// objectLock and lifecycleRules are set by SetBucket.
+	objectLock, lifecycleRules string
+}
+
+// SetBucket sets the bucket's default Object Lock retention, as XML such
+// as <Mode>COMPLIANCE</Mode><Days>30</Days>, and its lifecycle rules, as
+// XML <Rule> elements; empty means none.
+func (f *Server) SetBucket(objectLock, lifecycleRules string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.objectLock, f.lifecycleRules = objectLock, lifecycleRules
 }
 
 type object struct {
@@ -100,6 +111,10 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		kind = "abort-multipart"
 	case q.Get("list-type") == "2":
 		kind = "list"
+	case q.Has("object-lock"):
+		kind = "object-lock"
+	case q.Has("lifecycle"):
+		kind = "lifecycle"
 	}
 	f.mu.Lock()
 	f.requests[kind]++
@@ -112,6 +127,18 @@ func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch kind {
+	case "object-lock":
+		if f.objectLock == "" {
+			Error(w, 404, "ObjectLockConfigurationNotFoundError")
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><ObjectLockConfiguration><ObjectLockEnabled>Enabled</ObjectLockEnabled><Rule><DefaultRetention>%s</DefaultRetention></Rule></ObjectLockConfiguration>`, f.objectLock) // #nosec G705 -- a test server echoing test settings
+	case "lifecycle":
+		if f.lifecycleRules == "" {
+			Error(w, 404, "NoSuchLifecycleConfiguration")
+			return
+		}
+		_, _ = fmt.Fprintf(w, `<?xml version="1.0" encoding="UTF-8"?><LifecycleConfiguration>%s</LifecycleConfiguration>`, f.lifecycleRules) // #nosec G705 -- a test server echoing test settings
 	case "list":
 		f.list(w, q.Get("prefix"), q.Get("continuation-token"))
 	case "create-multipart":
