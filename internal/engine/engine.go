@@ -135,16 +135,19 @@ var ErrGap = errors.New("the log since the checkpoint can no longer be captured"
 // truncate, database drop, rename, or a burst of deletes.
 type Event struct {
 	// Type is the operation: "DROP TABLE", "TRUNCATE", "DROP DATABASE"
-	// (Postgres).
+	// (Postgres); "drop", "dropDatabase", "renameCollection", "bulk
+	// delete" (MongoDB).
 	Type string
-	// Object is what it affected: a schema-qualified table, or a database.
+	// Object is what it affected: a schema-qualified table, a
+	// db.collection, or a database.
 	Object string
 	// Database is the Postgres database a table event happened in.
 	Database string
 	// XID is the Postgres transaction ID; empty for MongoDB.
 	XID string
 	// Position is where a restore must stop to undo it: the commit's WAL
-	// position, or for a database drop its drop record's, as X/Y.
+	// position, or for a database drop its drop record's, as X/Y; for
+	// MongoDB the oplog timestamp of its first entry.
 	Position Position
 	Time     time.Time
 }
