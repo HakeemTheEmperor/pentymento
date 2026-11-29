@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -206,6 +207,13 @@ type Event struct {
 	OplogTS  string    `json:"oplog_ts,omitempty"`
 	Position string    `json:"position"`
 	Time     time.Time `json:"time"`
+
+	// Number and ID are not stored; reading fills them in. Number counts
+	// the target's stored events from the oldest, 1, so it stays the same
+	// as new events arrive, until older ones are pruned. ID is the
+	// event's own name in the repository, which never changes.
+	Number int    `json:"-"`
+	ID     string `json:"-"`
 }
 
 // PutEvent records an event and reports whether it is new. An event
@@ -220,7 +228,8 @@ func (r *Repository) PutEvent(ctx context.Context, e Event) (bool, error) {
 	return err == nil, err
 }
 
-// Events returns a target's events from since on, oldest first.
+// Events returns a target's events from since on, oldest first, with
+// their numbers and IDs.
 func (r *Repository) Events(ctx context.Context, tid string, since time.Time) ([]Event, error) {
 	keys, err := r.listKeys(ctx, eventPrefix(tid))
 	if err != nil {
@@ -228,15 +237,49 @@ func (r *Repository) Events(ctx context.Context, tid string, since time.Time) ([
 	}
 	from := eventPrefix(tid) + sortableTime(since)
 	var out []Event
-	for _, k := range keys {
+	for i, k := range keys {
 		if k < from {
 			continue
 		}
-		var e Event
-		if err := r.getMeta(ctx, k, &e); err != nil {
+		e, err := r.event(ctx, tid, i, k)
+		if err != nil {
 			return nil, err
 		}
-		out = append(out, e)
+		out = append(out, *e)
 	}
 	return out, nil
+}
+
+// ErrNoEvent means a target has no event with the number or ID asked for.
+var ErrNoEvent = errors.New("no such event")
+
+// FindEvent returns a target's event by its number or its ID, or
+// ErrNoEvent.
+func (r *Repository) FindEvent(ctx context.Context, tid, ref string) (*Event, error) {
+	keys, err := r.listKeys(ctx, eventPrefix(tid))
+	if err != nil {
+		return nil, err
+	}
+	if n, err := strconv.Atoi(ref); err == nil {
+		if n < 1 || n > len(keys) {
+			return nil, ErrNoEvent
+		}
+		return r.event(ctx, tid, n-1, keys[n-1])
+	}
+	for i, k := range keys {
+		if k == eventPrefix(tid)+ref {
+			return r.event(ctx, tid, i, k)
+		}
+	}
+	return nil, ErrNoEvent
+}
+
+// event reads the i'th (from 0) of a target's events, stored at key.
+func (r *Repository) event(ctx context.Context, tid string, i int, key string) (*Event, error) {
+	var e Event
+	if err := r.getMeta(ctx, key, &e); err != nil {
+		return nil, err
+	}
+	e.Number, e.ID = i+1, strings.TrimPrefix(key, eventPrefix(tid))
+	return &e, nil
 }

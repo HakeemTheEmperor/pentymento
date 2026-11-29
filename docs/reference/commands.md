@@ -163,11 +163,19 @@ $ pentym restore prod-mg --at "2026-11-22 14:03:12" --collection shop.orders
 | `--at <time>` | a time: RFC 3339 (`2026-11-22T14:03:00+01:00`), or `2026-11-22 14:03[:12]` in local time |
 | `--xid <id>` | a transaction's commit (Postgres) |
 | `--lsn <position>` | a WAL position, such as `0/3A00F128` (Postgres) |
-| `--before-event <n>` | an event (comes with event detection) |
+| `--before-event <n>` | an event [`pentym events`](#pentym-events-target) lists, by its number or its id: the commit's WAL position (a dropped database's drop record), or the event's first oplog entry |
 
 pentym picks the newest snapshot taken before the point whose WAL continues, without a break, up to the point, restores it into a side instance (see [tools](../tools.md#restoring-a-snapshot-into-a-side-instance)), and replays the stored WAL to just before the point. For `--xid`, whose time is not known until replay, it replays from the earliest snapshot of the newest unbroken stretch of WAL. A point that cannot be reached, because it is after the newest stored change, before the earliest reachable point, or in a gap, is refused with the gap and the ranges that can be reached ([PTM-6002](../errors/PTM-6002.md), exit 8).
 
 For MongoDB, pentym picks the newest snapshot taken before the point whose stored oplog continues, without a gap, up to the point, restores it into a side instance and replays the stored oplog with `mongorestore --oplogReplay --oplogLimit`. Oplog timestamps count whole seconds, so `--at` is matched against each entry's wall time, to the millisecond: replay stops at the first entry written at or after it. MongoDB targets take only `--at` (and `--before-event`); a standalone server's snapshots have no oplog to replay.
+
+**Before an event.** `--before-event` restores to just before an event, and says which before it starts. Without `--table` or `--collection` it loads what the event affected: the table of a `DROP TABLE` or `TRUNCATE`, or the collection of a `drop`, `renameCollection` or `bulk delete`. Name objects yourself for a dropped database, or restore the whole cluster with `--mode=rewind`; likewise for a table pentym could not name, or a Postgres table in a database other than the target's `database`, which is the one tables are loaded into.
+
+```
+$ pentym restore prod-pg --before-event 3
+✓ prod-pg: restoring to just before event #3, DROP TABLE public.orders in app at 14:03:12 WAT
+✓ prod-pg: restored public.orders as public.orders_recovered_20261122: 5120 rows, as just before event #3, DROP TABLE public.orders in app at 14:03:12 WAT (last change replayed: 14:03:11 WAT)
+```
 
 **Loading tables.** `--table` names a table to load, `orders` (schema `public`) or `billing.invoices`; repeat it for more. Each is loaded as `<table>_recovered_<date>`, the date being the restore point's in local time, with `_2`, `_3`… when that name is taken; its indexes and owned sequences get the same suffix, so nothing collides with the live table. With `--in-place` it is loaded under its own name instead, which only works for a table that no longer exists ([PTM-6003](../errors/PTM-6003.md)). Constraints, indexes, owned sequences with their values, defaults and triggers come along. A sequence continues from where replay left it, which can be up to 32 values past the last one used: Postgres writes sequences to the WAL in batches, so any recovery skips some values, but never hands one out twice. Foreign keys to tables that were not restored are left out, and printed with the statement that adds each back. Tables are loaded in one transaction, with the target's restore role (`credentials.restore`), so a failure loads nothing. A table that did not exist at the point is refused ([PTM-6004](../errors/PTM-6004.md)). stdout lists the tables written.
 
@@ -178,6 +186,26 @@ For MongoDB, pentym picks the newest snapshot taken before the point whose store
 For MongoDB, the rewind leaves the data directory of a standalone server with only the deployment's own users. To use it, stop every member, put it in place of one member's dbPath, start that member with its usual `--replSet` and run `rs.initiate()`, then empty the other members' dbPath and add them back with `rs.add()`, so they copy it by initial sync. pentym prints these steps.
 
 `--json` prints the snapshot used, where replay stopped, the tables loaded with their row counts or the collections with their document counts, the foreign keys left out, and the rewound directory. The restore is journaled with the restore credential it used.
+
+## `pentym events <target>`
+
+Lists the destructive events the agent detected in a target's WAL or oplog (see [WAL capture](#wal-capture-postgres) and [oplog capture](#oplog-capture-mongodb)), newest first, with the number to give `pentym restore --before-event`. It reads only the repository, never needs the agent, and unlocks the repository with any key slot.
+
+```
+$ pentym events prod-pg --since 2h
+#   TIME          AT        TYPE        OBJECT
+#3  14:03:12 WAT  xid 8812  DROP TABLE  public.orders in app
+#2  13:41:07 WAT  xid 8790  TRUNCATE    public.sessions in app
+$ pentym restore prod-pg --before-event 3
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--since <duration>` | only events from this long ago, such as `2h`, `7d` or `1d12h`; every stored event without it |
+
+- **AT** is the event's transaction ID (Postgres) or oplog timestamp (MongoDB, `ts <seconds>:<increment>`). **OBJECT** is a schema-qualified table with the database it was in, a `db.collection`, or a database.
+- **Numbers** count the target's stored events from the oldest, `#1`, whatever `--since` shows, so a number stays the same as new events arrive. Once retention removes older events, the numbers of the rest go down. An event recorded late with an earlier time, which can happen within seconds of it, moves the ones after it up by one; `restore` says which event it restores before. `--json` gives each event's `id`, its name in the repository, which never changes and which `--before-event` also takes.
+- `--json` writes `{"target": ..., "events": [...]}`, newest first, each with `number`, `id`, `time`, `type`, `object`, `database` (Postgres), `xid`, `lsn`, `oplog_ts` and `position` (where a restore stops).
 
 ## `pentym dump <snapshot>`
 
@@ -264,7 +292,7 @@ A slot keeps WAL until the agent stores it, so a stopped agent makes the server 
 - A table that keeps its oid while the commit removes its storage was truncated, or rewritten (`VACUUM FULL`, `CLUSTER`, an `ALTER TABLE` that rewrites the table) or moved (`ALTER TABLE ... SET TABLESPACE`). pentym reads the catalog right after the commit: a rewrite swaps in a temporary table the commit drops, and a move changes the tablespace. Only a `TRUNCATE` is reported. `REINDEX`, views, temporary tables and system catalogs never are.
 - A database drop is placed at its drop record, not its commit: the database's files are gone from that record on.
 
-To name tables, which the WAL refers to by number, the agent keeps a **catalog timeline**: every 30 seconds, at each base backup, and right after a commit that may be a `TRUNCATE`, it reads every database that allows connections, as `credentials.backup` (which needs `CONNECT`, granted to `PUBLIC` by default), and stores the catalog in the repository when it changed. A table created and dropped between two reads is reported as an unknown table created after the last read, with its oid; a database the backup role cannot connect to is still listed, and its tables' events are unnamed. Events found again when capture resumes from a segment's start are stored once. `pentym events` lists them (it comes with `--before-event`).
+To name tables, which the WAL refers to by number, the agent keeps a **catalog timeline**: every 30 seconds, at each base backup, and right after a commit that may be a `TRUNCATE`, it reads every database that allows connections, as `credentials.backup` (which needs `CONNECT`, granted to `PUBLIC` by default), and stores the catalog in the repository when it changed. A table created and dropped between two reads is reported as an unknown table created after the last read, with its oid; a database the backup role cannot connect to is still listed, and its tables' events are unnamed. Events found again when capture resumes from a segment's start are stored once. [`pentym events`](#pentym-events-target) lists them.
 
 ### Oplog capture (MongoDB)
 
@@ -300,7 +328,7 @@ The window is how long an agent can be stopped before capture loses entries. Enl
 - A collection drop is held until something else happens in its database, or until its batch is stored, so that a `dropDatabase` can claim it.
 - A burst is counted from when the agent began capturing: one split by an agent restart is counted afresh in each part, and is reported only if one part reaches 1,000.
 
-`pentym events` lists events (it comes with `--before-event`).
+[`pentym events`](#pentym-events-target) lists them.
 
 ## `pentym status`
 

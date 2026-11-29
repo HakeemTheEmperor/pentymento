@@ -46,7 +46,7 @@ func TestRestoreUsage(t *testing.T) {
 		{[]string{"--xid", "1", "--mode", "rewind"}, msg.ExitUsage, "--mode=rewind needs --data-dir"},
 		{[]string{"--xid", "1", "--mode", "rewind", "--data-dir", "/x", "--table", "orders"}, msg.ExitUsage, "takes no --table, --collection or --in-place"},
 		{[]string{"--xid", "1", "--table", "orders", "--data-dir", "/x"}, msg.ExitUsage, "--data-dir is for --mode=rewind"},
-		{[]string{"--before-event", "3", "--table", "orders"}, msg.ExitNotImplemented, "restoring to just before an event is not implemented"},
+		{[]string{"--before-event", "3", "--xid", "1"}, msg.ExitUsage, "needs one restore point"},
 	} {
 		r := c.runFake(append([]string{"restore", "prod-pg"}, tt.args...)...)
 		if r.code != tt.code || !strings.Contains(r.stderr, tt.want) {
@@ -101,7 +101,7 @@ func TestPrintMongoRestore(t *testing.T) {
 	}
 	p.Location = time.UTC
 	a.printer = p
-	at := engine.Point{Time: time.Date(2026, 11, 22, 14, 3, 12, 0, time.UTC)}
+	at := a.describePoint(engine.Point{Time: time.Date(2026, 11, 22, 14, 3, 12, 0, time.UTC)}, nil)
 	a.printRestore(restoreReport{Target: "prod-mg", engine: "mongodb", Collections: []restoredColl{
 		{Source: "shop.orders", Name: "shop.orders_recovered_20261122", Documents: 2},
 		{Source: "shop.carts", Name: "shop.carts", Documents: 1},
