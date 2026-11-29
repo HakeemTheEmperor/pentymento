@@ -284,6 +284,24 @@ While the agent holds a MongoDB target's lease, it tails the replica set's oplog
 
 The window is how long an agent can be stopped before capture loses entries. Enlarge the oplog with `replSetResizeOplog` if it holds less than a day.
 
+**Event detection.** As entries arrive, the agent finds destructive operations in them, also inside `applyOps` (transactions and batched deletes), records each in the repository with its oplog timestamp and wall time before the batch holding it is stored, logs a warning, and counts it in `pentym_events_detected_total`:
+
+| Type | Object | Found from |
+| --- | --- | --- |
+| `drop` | `db.collection` | a `drop` command; also the collection a `renameCollection` with `dropTarget` replaced |
+| `dropDatabase` | the database | a `dropDatabase` command. MongoDB first drops each collection; those drops are folded into the one event, placed at the first of them |
+| `renameCollection` | the collection renamed, `db.collection` | a `renameCollection` command |
+| `bulk delete` | `db.collection` | 1,000 deletes on one collection, each within 10 seconds of the one before, placed at the first; one event per burst |
+
+- An event is placed at the entry a restore must stop before.
+- A time-series collection is reported by its own name, not its buckets'.
+- Not reported: the `local` and `config` databases; system collections; the temporary collections `$out` and `mapReduce` write before replacing their output; and bursts on a collection that expires documents itself (a TTL index, or a time-series collection's `expireAfterSeconds`), which the agent checks as `credentials.backup` when a burst reaches 1,000. If that check fails, the burst is reported. A user's own mass delete on such a collection is not reported either.
+- A rename between databases is reported as a `drop` of the source (and of the target, if it existed): MongoDB copies the collection, then drops the source.
+- A collection drop is held until something else happens in its database, or until its batch is stored, so that a `dropDatabase` can claim it.
+- A burst is counted from when the agent began capturing: one split by an agent restart is counted afresh in each part, and is reported only if one part reaches 1,000.
+
+`pentym events` lists events (it comes with `--before-event`).
+
 ## `pentym status`
 
 Shows every configured target's real protection, read from the repository, so it works without an agent and from any machine that can read the repository, with any key slot.

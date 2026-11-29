@@ -435,6 +435,7 @@ func TestMonitorOplog(t *testing.T) {
 // does, then captures WAL.
 type eventEngine struct {
 	*walEngine
+	ev     engine.Event
 	stored error
 }
 
@@ -449,8 +450,8 @@ func (e *eventEngine) Capture(ctx context.Context, t engine.Target, from engine.
 		e.stored = err
 		return err
 	}
-	ev := engine.Event{Type: "DROP TABLE", Object: "public.orders", Database: "app", XID: "8812",
-		Position: "0/3A00F128", Time: at.Add(3 * time.Minute)}
+	ev := e.ev
+	ev.Time = at.Add(3 * time.Minute)
 	for range 2 {
 		if err := sink.Event(ctx, ev); err != nil {
 			return err
@@ -460,29 +461,49 @@ func (e *eventEngine) Capture(ctx context.Context, t engine.Target, from engine.
 }
 
 // TestCaptureEvents: events the engine detects are recorded once, with
-// their WAL position and database, and counted; the catalog timeline is
-// kept in the repository.
+// their position (a WAL position and database, or an oplog timestamp),
+// and counted; the catalog timeline is kept in the repository.
 func TestCaptureEvents(t *testing.T) {
-	dir := newRepoDir(t)
-	e := &eventEngine{walEngine: &walEngine{segEvery: 30 * time.Millisecond}}
-	o := captureOptions(t, dir, e.walEngine, &backups{})
-	o.Engine = func(Target) (engine.Engine, error) { return e, nil }
-	r := start(t, o)
-	waitFor(t, "a checkpoint", 5*time.Second, func() bool { return checkpoint(t, dir) != nil })
-	r.stop(t)
-	if e.stored != nil {
-		t.Fatal(e.stored)
-	}
-	full := openAs(t, dir, nil, "admin")
-	tid, _ := full.TargetID("prod-pg")
-	evs, err := full.Events(context.Background(), tid, time.Time{})
-	if err != nil || len(evs) != 1 || evs[0].LSN != "0/3A00F128" || evs[0].Database != "app" || evs[0].XID != "8812" {
-		t.Errorf("events = %+v, %v", evs, err)
-	}
-	if times, err := full.CatalogTimes(context.Background(), tid); err != nil || len(times) != 1 {
-		t.Errorf("catalog timeline = %v, %v", times, err)
-	}
-	if n := testutil.ToFloat64(o.Telemetry.Metrics.EventsDetected.WithLabelValues("DROP TABLE")); n != 1 {
-		t.Errorf("events counted = %v, want 1: an event detected again is not counted again", n)
+	for _, c := range []struct {
+		engine string
+		ev     engine.Event
+		ok     func(repo.Event) bool
+	}{
+		{"postgres", engine.Event{Type: "DROP TABLE", Object: "public.orders", Database: "app", XID: "8812", Position: "0/3A00F128"},
+			func(e repo.Event) bool {
+				return e.LSN == "0/3A00F128" && e.Position == e.LSN && e.Database == "app" && e.XID == "8812" && e.OplogTS == ""
+			}},
+		{"mongodb", engine.Event{Type: "dropDatabase", Object: "shop", Position: "1764424980:3"},
+			func(e repo.Event) bool {
+				return e.OplogTS == "1764424980:3" && e.Position == e.OplogTS && e.LSN == "" && e.XID == "" && e.Object == "shop"
+			}},
+	} {
+		t.Run(c.engine, func(t *testing.T) {
+			dir := newRepoDir(t)
+			e := &eventEngine{walEngine: &walEngine{segEvery: 30 * time.Millisecond}, ev: c.ev}
+			o := captureOptions(t, dir, e.walEngine, &backups{})
+			tc := o.Config.Targets["prod-pg"]
+			tc.Engine = c.engine
+			o.Config.Targets["prod-pg"] = tc
+			o.Engine = func(Target) (engine.Engine, error) { return e, nil }
+			r := start(t, o)
+			waitFor(t, "a checkpoint", 5*time.Second, func() bool { return checkpoint(t, dir) != nil })
+			r.stop(t)
+			if e.stored != nil {
+				t.Fatal(e.stored)
+			}
+			full := openAs(t, dir, nil, "admin")
+			tid, _ := full.TargetID("prod-pg")
+			evs, err := full.Events(context.Background(), tid, time.Time{})
+			if err != nil || len(evs) != 1 || evs[0].Type != c.ev.Type || !c.ok(evs[0]) {
+				t.Errorf("events = %+v, %v", evs, err)
+			}
+			if times, err := full.CatalogTimes(context.Background(), tid); err != nil || len(times) != 1 {
+				t.Errorf("catalog timeline = %v, %v", times, err)
+			}
+			if n := testutil.ToFloat64(o.Telemetry.Metrics.EventsDetected.WithLabelValues(c.ev.Type)); n != 1 {
+				t.Errorf("events counted = %v, want 1: an event detected again is not counted again", n)
+			}
+		})
 	}
 }

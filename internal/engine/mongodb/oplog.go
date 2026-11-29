@@ -280,8 +280,10 @@ func (b *batch) segment() engine.Segment {
 // stored as they are in the oplog, BSON documents
 // one after another, in batches of up to FlushInterval, BatchBytes or
 // BatchEntries; the batch in progress is stored once more when capture
-// stops. If the checkpoint's entry is no longer in the oplog, Capture
-// returns engine.ErrGap.
+// stops. Destructive events in the entries are detected as they arrive
+// and recorded in sink before the batch holding them is stored. If the
+// checkpoint's entry is no longer in the oplog, Capture returns
+// engine.ErrGap.
 func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Position, sink engine.LogSink) error {
 	s, err := e.captureSession(ctx, t)
 	if err != nil {
@@ -310,12 +312,17 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	}
 	defer func() { _ = cur.Close(context.WithoutCancel(ctx)) }()
 	e.logger().Info("capturing the oplog", "target", t.Name, "from", Position(start))
+	det, stopDetection := e.startDetection(t, sink)
+	defer stopDetection()
 
 	var b batch
 	store := func(ctx context.Context) error {
 		if b.entries == 0 {
 			return nil
 		}
+		// Record the events in the batch before it is stored: capture
+		// does not read it again.
+		det.flush(ctx)
 		return sink.Segment(ctx, b.segment())
 	}
 	stop := func() error {
@@ -396,6 +403,7 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 		if e.Observer != nil {
 			e.Observer.Entry(cur.Current)
 		}
+		det.entry(ctx, cur.Current)
 		if !b.fits(len(cur.Current)) {
 			if err := store(ctx); err != nil {
 				return err
