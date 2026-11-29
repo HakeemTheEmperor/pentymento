@@ -282,6 +282,25 @@ func TestDetectorRefresh(t *testing.T) {
 	}
 }
 
+// TestDetectorFrom: capture streams from the start of a segment, so the
+// detector sees commits from before the position capture starts at; they
+// are not events.
+func TestDetectorFrom(t *testing.T) {
+	d, sink, _, _ := detFixture(t, catalog(commitTime))
+	recs := [][]byte{
+		commitRec(101, commitTime, []walrec.Locator{loc(16431)}, 16431),
+		commitRec(102, commitTime.Add(time.Second), []walrec.Locator{loc(16431)}, 16431),
+	}
+	wal := onePage(t, 0xD113, recs...)
+	d.from = uint64(bytes.Index(wal, recs[1])) // #nosec G115 -- an offset
+	d.feed(context.Background(), 0, wal)
+	sink.mu.Lock()
+	defer sink.mu.Unlock()
+	if len(sink.events) != 1 || sink.events[0].XID != "102" {
+		t.Errorf("events = %+v, want only transaction 102's", sink.events)
+	}
+}
+
 // TestDetectorStreams: a stream starting inside a page decodes from the
 // next page; WAL of an unknown version turns detection off without
 // stopping anything.

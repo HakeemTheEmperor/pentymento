@@ -211,7 +211,7 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	}
 	name := t.Config.SlotName(t.Name)
 	e.logger().Info("capturing WAL", "target", t.Name, "slot", name, "from", pos.position())
-	det := e.startDetection(ctx, t, sink, segSize)
+	det := e.startDetection(ctx, t, sink, segSize, uint64(pos.lsn))
 	if det != nil {
 		defer det.stop()
 	}
