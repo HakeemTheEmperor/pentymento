@@ -118,6 +118,7 @@ Checks what pentym needs on this machine and prints one row per check:
 | `docker` | Whether the Docker daemon is reachable, and its version |
 | `instance providers` | The `instance_provider` order and what each can start |
 | `repository` | The repository's storage (a local directory or an S3 bucket), its capabilities, and a conditional-create test compared with what `init` recorded |
+| `canary <target>` | Whether the target's canary is on, how often the agent updates it and as whom. doctor does not write to production |
 
 With a target, only that target's engine is checked; otherwise the engines of the configured targets, or both when none is configured. Missing tools are failures when targets are configured, warnings otherwise. `doctor` exits with code 1 when a check fails; warnings alone exit 0. Connection and privilege checks for each target come with the engines.
 
@@ -336,7 +337,7 @@ Shows every configured target's real protection, read from the repository, so it
 
 ```
 TARGET    ENGINE       AGENT              PITR WINDOW                LAST VERIFY
-prod-pg   postgres 17  ✓ capturing (4s)   7d 0h · up to 4s ago      —
+prod-pg   postgres 17  ✓ capturing (4s)   7d 0h · up to 4s ago      ✓ standard · 2d 3h ago
 prod-mg   mongodb 8.0  ✗ stale (2h 14m)   6d 22h · up to 14:02 WAT  —
 
 ✗ prod-mg: agent last seen 2h 14m ago on db2; changes since 14:02 WAT are not protected
@@ -346,11 +347,49 @@ prod-mg   mongodb 8.0  ✗ stale (2h 14m)   6d 22h · up to 14:02 WAT  —
 - **AGENT** is the agent holding the target's capture lease and how long ago it wrote its last heartbeat: `capturing`, `stale` (a warning from 5 minutes, critical from 15), `stopped` (the lease was released), or `none` (no agent has captured the target). A stale or stopped agent comes with the `pentym catch-up` command to run.
 - **PITR WINDOW** is the window point-in-time recovery actually covers, and how recent its newest point is. It runs from the end of the earliest snapshot whose log was captured, through the stored WAL or oplog without a break, to the newest stored change; a missing WAL segment or a recorded gap ([PTM-5001](../errors/PTM-5001.md)) breaks it. When a gap makes it shorter than `retention.pitr_window`, status says so: "configured 7d 0h, actual 2d 4h (gap at 2026-11-21 03:12 WAT)". A MongoDB standalone server shows `snapshots only`.
 - Postgres times inside the window come from when WAL was stored (every 10 seconds while capture runs), MongoDB times from the oplog itself. Postgres WAL is measured with the cluster's WAL segment size, which snapshots record; older snapshots without it count as the default 16 MiB.
-- **LAST VERIFY** comes with `pentym verify`, and the missed-backup check with schedules.
+- **LAST VERIFY** is the target's newest [`pentym verify`](#pentym-verify-target) run: its preset and how long ago it ended, or the level it failed at. A failed run also prints a message ([PTM-7005](../errors/PTM-7005.md)) until a later run passes. The missed-backup check comes with schedules.
 - It warns when the repository has only one full key slot ([PTM-4006](../errors/PTM-4006.md)).
 - **Automatic catch-up.** With `catch_up.auto: true`, status runs `pentym catch-up` itself for a target whose agent is stopped or stale and that has been captured before (it needs the database's capture credential, as catch-up does). Catch-up takes the lease only once it has expired, so it may wait up to 2 minutes. Without the setting, status only prints the command.
 - `--live` also asks the agent on this machine, through its control socket, for each target it holds: capture lag, the WAL the replication slot retains (with `max_slot_wal_keep_size`) or the oplog window, and its upload queue. When the agent does not answer, status says so and shows what the repository holds.
-- `--json` prints all of it, with times in RFC 3339 UTC; `last_verify` and `dead_man` are `null` until verify and schedules fill them.
+- `--json` prints all of it, with times in RFC 3339 UTC; `last_verify` is `{"snapshot", "preset", "passed", "failed_level", "time"}`, or `null` before the first verify; `dead_man` is `null` until schedules fill it.
+
+## `pentym verify <target>`
+
+Proves that a target's latest snapshot, or `--snapshot <id>`, restores, at the levels of a preset (PRD 7.11):
+
+| Level | Checks |
+| --- | --- |
+| L0 repository integrity | `pentym check`, limited to the target: its objects exist, its index entries are consistent, and a sample of its packs and log segments (all of them in `deep`) decrypt and match their IDs. A key slot unlocked to get this far |
+| L1 reassembly | every stream of the snapshot is read back in full, each chunk checked against its ID, and is as long as recorded and the archive the engine wrote: Postgres base and tablespace archives read to their end, the base archive holding `PG_VERSION`, `backup_label` and `global/pg_control` (which Postgres sends last), and a backup manifest; a MongoDB mongodump archive parses with every namespace complete |
+| L2 boot | the snapshot is restored into a side instance, as `pentym restore` does, with all the WAL or oplog stored after it replayed, and the instance starts and takes queries. A snapshot with no log stored after it (no capture, or a MongoDB standalone server) is restored alone |
+| L3 recovery point | the side instance reached exactly where the stored log ends, which pentym reads from the log itself. Postgres: `pg_last_wal_replay_lsn()` is the end of the last complete WAL record, and `pg_last_xact_replay_timestamp()` the time of the last commit or abort in the last two stored segments, when they hold one. MongoDB: the last oplog entry applied is the last one stored, by timestamp and wall time. With no log after the snapshot, the snapshot's own end |
+| L4 contents | the snapshot restored alone, in a side instance of its own with no log after it replayed, holds what the inventory recorded at backup time: every database, with its tables (Postgres), or collections and views (MongoDB), within 10% or 1, and its estimated rows or documents within 10% or 1,000, whichever is more (the database changes while a backup runs). It is compared at the snapshot's own point because the log after it holds every change made since, which no tolerance could allow for; a snapshot with no log after it reuses L2's instance. Then `pg_amcheck` (heap and B-tree indexes, creating the `amcheck` extension in the side instance) or `validate` checks a random 10% of the tables or collections, at least one, or all of them in `deep` |
+| L5 random point | a restore to a random time in the target's point-in-time window (as `pentym status` shows it) works and stops before that time, which proves the log continuous there. A target with no window has nothing to test, and passes |
+
+**The canary** (opt-in: `targets.<name>.canary`, see [config](config.md)). While it captures a target with the canary on, the agent updates a one-row `pentym.canary` table or collection every interval (default 60 seconds), as `credentials.canary`: a number that grows by one, and the server's clock. A failed update is logged once, and again when updates work; it never stops capture. Each snapshot records whether the canary was on. Verify then reads the restored canary at L3, where replay stopped at the end of the stored log, and at L5, at the random time:
+
+- it must not be from after where replay stopped, whether or not the canary is on;
+- if the canary was on when the snapshot was taken, and replay stopped at least an interval and 30 seconds after the snapshot, it must be there, and at most an interval and 30 seconds older than where replay stopped. A stale canary means writes made after it are missing from the stored log, or the agent stopped updating it.
+
+| Preset | Levels |
+| --- | --- |
+| `quick` | L0 on a 5% sample, L1 |
+| `standard` (the default) | L0 on a 5% sample, L1 to L3, L4 on a 10% sample |
+| `deep` | every level; L0 reads every pack and log segment, L4 checks every table or collection |
+
+```
+$ pentym verify prod-pg --level quick
+LEVEL  RESULT    TIME  CHECKED
+L0     ✓ passed  2s    3 snapshots, 2 of 31 packs read, 4096 chunks verified, 12 of 240 log segments read
+L1     ✓ passed  41s   3 streams, 2147483648 bytes, reassembled and checked
+✓ prod-pg: snapshot 3f9c2a7d0b1e4c5a8d6f2e1b0a9c8d7e verified (quick: L0, L1)
+```
+
+- Levels run in order, and a failed level ends the run. A failure exits with code 7 ([PTM-7005](../errors/PTM-7005.md)) and prints what failed.
+- L2 to L5 need what `pentym restore` needs: an instance provider (`instance_provider`: Docker, or the database's binaries in `tools`) and disk for a side instance the size of the database, in `work_dir`; Postgres also needs `pg_amcheck` of at least the server's version in `tools.postgres` or on PATH. The side instances are removed when the run ends, however it ends, and production is never touched. If this machine cannot start a side instance, or lacks a client tool, verify stops with the reason and records nothing: that says nothing about the snapshot.
+- **Verified.** Every run is recorded in the repository, passed or failed, and journaled; a passed run marks the snapshot verified, which retention relies on, and `pentym status` shows the last run. `pentym_verify_last_result{target, level}` is 1 after a pass and 0 after a failure, `level` being the preset.
+- `--time-limit` (default `6h`) fails the run once it takes longer. It reads only the repository, never production, and holds a shared lock so prune cannot remove what it reads. It needs a full key slot.
+- `--json` prints `target`, `snapshot`, `preset`, `passed`, `levels` (each with `level`, `passed`, `summary`, `problems` and `duration_seconds`) and `run_id`, and exits as above.
 
 ## `pentym catch-up <target>`
 

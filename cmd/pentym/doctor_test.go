@@ -47,7 +47,8 @@ func TestDoctor(t *testing.T) {
 	c := newCLIEnv(t, "env:K1")
 	work := filepath.Join(t.TempDir(), "work")
 	cfg, _ := os.ReadFile(c.config)
-	cfg = append(cfg, []byte("work_dir: '"+work+"'\ntargets:\n  prod-pg:\n    engine: postgres\n")...)
+	cfg = append(cfg, []byte("work_dir: '"+work+"'\ntargets:\n  prod-pg:\n    engine: postgres\n"+
+		"    canary: {enabled: true}\n    credentials:\n      canary:\n        user: pentym_canary\n")...)
 	if err := os.WriteFile(c.config, cfg, 0o600); err != nil { // #nosec G703 -- the test's own config
 		t.Fatal(err)
 	}
@@ -59,11 +60,15 @@ func TestDoctor(t *testing.T) {
 	for _, ch := range checks {
 		names = append(names, ch.Check)
 	}
-	if strings.Join(names, ",") != "postgres server,postgres tools,docker,instance providers,repository" {
+	if strings.Join(names, ",") != "postgres server,postgres tools,docker,instance providers,repository,canary prod-pg" {
 		t.Errorf("checks = %v", names)
 	}
 	checkConsistent(t, r, checks)
-	repo := checks[len(checks)-1]
+	if cn := checks[len(checks)-1]; cn.Status != "ok" || !strings.HasPrefix(cn.Result, "on: the agent updates pentym.canary every ") ||
+		!strings.HasSuffix(cn.Result, " as pentym_canary while it captures, and verify checks it") {
+		t.Errorf("canary check = %+v", cn)
+	}
+	repo := checks[len(checks)-2]
 	if repo.Status != "ok" || !strings.Contains(repo.Result, "conditional create: yes (tested)") {
 		t.Errorf("repository check = %+v", repo)
 	}

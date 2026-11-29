@@ -4,10 +4,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,7 +18,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
+	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
 )
@@ -503,6 +507,108 @@ func TestCaptureEvents(t *testing.T) {
 			}
 			if n := testutil.ToFloat64(o.Telemetry.Metrics.EventsDetected.WithLabelValues(c.ev.Type)); n != 1 {
 				t.Errorf("events counted = %v, want 1: an event detected again is not counted again", n)
+			}
+		})
+	}
+}
+
+// canaryEngine is the WAL fake with a canary that fails while told to.
+type canaryEngine struct {
+	*walEngine
+	mu     sync.Mutex
+	writes int
+	fail   bool
+}
+
+func (e *canaryEngine) WriteCanary(_ context.Context, t engine.Target) (*engine.CanaryValue, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if t.Config.Credentials.Canary.User != "pentym_canary" {
+		return nil, errors.New("written as the wrong user")
+	}
+	if e.fail {
+		return nil, errors.New("permission denied for table canary")
+	}
+	e.writes++
+	return &engine.CanaryValue{Seq: int64(e.writes), Time: time.Now()}, nil
+}
+
+func (*canaryEngine) ReadCanary(context.Context, instance.Instance, engine.Target) (*engine.CanaryValue, error) {
+	return nil, nil
+}
+
+func (e *canaryEngine) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.writes
+}
+
+// lockedBuffer is a log destination safe for the agent's goroutines.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// TestCaptureCanary: while it captures a target with the canary on, the
+// agent updates it every interval as credentials.canary; a failure is
+// logged once and its end once, and capture goes on; it stops with
+// capture. With the canary off, it is never written.
+func TestCaptureCanary(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		t.Run(fmt.Sprintf("enabled=%v", on), func(t *testing.T) {
+			dir := newRepoDir(t)
+			e := &canaryEngine{walEngine: &walEngine{segEvery: 30 * time.Millisecond}}
+			o := captureOptions(t, dir, e.walEngine, &backups{})
+			var logs lockedBuffer
+			o.Telemetry = telemetry.New(slog.New(slog.NewTextHandler(&logs, nil)), telemetry.NewMetrics())
+			tc := o.Config.Targets["prod-pg"]
+			tc.Canary = config.Canary{Enabled: on}
+			tc.Credentials.Canary = config.Credential{User: "pentym_canary"}
+			o.Config.Targets["prod-pg"] = tc
+			o.Engine = func(Target) (engine.Engine, error) { return e, nil }
+			o.CanaryInterval = 20 * time.Millisecond
+			r := start(t, o)
+			waitFor(t, "a checkpoint", 5*time.Second, func() bool { return checkpoint(t, dir) != nil })
+			if !on {
+				time.Sleep(200 * time.Millisecond)
+				r.stop(t)
+				if n := e.count(); n != 0 {
+					t.Errorf("the canary was written %d times while off", n)
+				}
+				return
+			}
+			waitFor(t, "canary updates", 5*time.Second, func() bool { return e.count() >= 3 })
+			e.mu.Lock()
+			e.fail = true
+			e.mu.Unlock()
+			time.Sleep(150 * time.Millisecond) // several failed updates
+			e.mu.Lock()
+			e.fail = false
+			e.mu.Unlock()
+			before := e.count()
+			waitFor(t, "updates again", 5*time.Second, func() bool { return e.count() > before })
+			r.stop(t)
+			stopped := e.count()
+			time.Sleep(100 * time.Millisecond)
+			if e.count() != stopped {
+				t.Error("the canary was written after the agent stopped")
+			}
+			out := logs.String()
+			if strings.Count(out, "could not update the canary") != 1 || strings.Count(out, "the canary is updated again") != 1 ||
+				!strings.Contains(out, "permission denied for table canary") {
+				t.Errorf("logs:\n%s", out)
 			}
 		})
 	}

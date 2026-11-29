@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
@@ -226,6 +227,35 @@ type Target struct {
 	// Credentials are the roles pentym connects as, one per purpose
 	// (PRD 8.3).
 	Credentials Credentials `yaml:"credentials"`
+
+	// Canary is the optional canary (PRD 7.11).
+	Canary Canary `yaml:"canary"`
+}
+
+// Canary settings (PRD 9.1).
+const (
+	DefaultCanaryInterval = time.Minute
+	MinCanaryInterval     = 10 * time.Second
+)
+
+// Canary is the optional canary (PRD 7.11): while it holds a target's
+// capture lease, the agent updates a one-row pentym.canary table
+// (Postgres) or collection (MongoDB) every interval, as
+// credentials.canary, and verify checks the restored value is recent.
+// It writes to production, so it is off unless enabled.
+type Canary struct {
+	Enabled bool `yaml:"enabled"`
+	// Interval is how often it is updated; zero means
+	// DefaultCanaryInterval.
+	Interval Duration `yaml:"interval"`
+}
+
+// Every is how often the canary is updated.
+func (c Canary) Every() time.Duration {
+	if c.Interval == 0 {
+		return DefaultCanaryInterval
+	}
+	return time.Duration(c.Interval)
 }
 
 // Credentials are a target's roles by purpose. The restore credential is
@@ -240,6 +270,9 @@ type Credentials struct {
 	// (pentym_restore). It has no fallback: the backup role must not be
 	// able to write.
 	Restore Credential `yaml:"restore"`
+	// Canary writes the canary (pentym_canary), when it is enabled: it
+	// needs to write pentym.canary, and nothing more.
+	Canary Credential `yaml:"canary"`
 }
 
 // CaptureCredential is the credential log capture connects with: the
@@ -378,6 +411,24 @@ func (c *Config) validate() error {
 		if err := t.validateConnection(name); err != nil {
 			return err
 		}
+		if err := t.validateCanary(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateCanary checks the canary's settings: an interval of at least
+// MinCanaryInterval, and, when it is enabled, a user to write it as
+// (MongoDB may use a client certificate instead).
+func (t Target) validateCanary(name string) error {
+	c := t.Canary
+	if c.Interval != 0 && time.Duration(c.Interval) < MinCanaryInterval {
+		return fmt.Errorf("target %s: canary.interval must be at least %s, not %s", name, MinCanaryInterval, c.Interval)
+	}
+	x509 := t.Engine == "mongodb" && strings.Contains(strings.ToLower(t.URI), "authmechanism=mongodb-x509")
+	if c.Enabled && t.Credentials.Canary.User == "" && !x509 {
+		return fmt.Errorf("target %s: the canary is enabled but credentials.canary.user is not set; it needs a user that can write pentym.canary", name)
 	}
 	return nil
 }

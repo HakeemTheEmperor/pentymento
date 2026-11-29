@@ -169,6 +169,8 @@ func notReached(p engine.Point) error {
 // recoveryTarget is the recovery setting for a point.
 func recoveryTarget(p engine.Point) string {
 	switch {
+	case p.End:
+		return "" // replay all of it
 	case !p.Time.IsZero():
 		return "recovery_target_time = '" + p.Time.UTC().Format("2006-01-02 15:04:05.999999") + "+00'\n"
 	case p.XID != "":

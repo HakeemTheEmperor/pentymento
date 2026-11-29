@@ -59,6 +59,10 @@ type Snapshot struct {
 	// absent for MongoDB and for snapshots taken before it was recorded,
 	// which means the default of 16 MiB.
 	WALSegmentSize int64 `json:"wal_segment_size,omitempty"`
+	// CanaryInterval is how often the target's canary was set to be
+	// updated when the snapshot was taken, in seconds; absent when it was
+	// off (PRD 7.11).
+	CanaryInterval int64 `json:"canary_interval_seconds,omitempty"`
 }
 
 // Part is one further stream of a snapshot.

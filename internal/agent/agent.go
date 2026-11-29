@@ -87,7 +87,9 @@ type Options struct {
 	Heartbeat        time.Duration
 	ShutdownDeadline time.Duration
 	HealthInterval   time.Duration
-	Clock            lock.Clock
+	// CanaryInterval replaces the targets' canary interval.
+	CanaryInterval time.Duration
+	Clock          lock.Clock
 }
 
 // Agent is the long-running agent (SDD 9.1): per target a lease loop that

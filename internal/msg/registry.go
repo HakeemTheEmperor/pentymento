@@ -86,6 +86,7 @@ var entries = []Entry{
 	{ID: "PTM-7002", Name: "object-corrupt"},
 	{ID: "PTM-7003", Name: "pack-unindexed"},
 	{ID: "PTM-7004", Name: "object-stray"},
+	{ID: "PTM-7005", Name: "verify-failed"},
 	{ID: "PTM-8001", Name: "capture-lease-held"},
 }
 

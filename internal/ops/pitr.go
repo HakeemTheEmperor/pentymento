@@ -91,6 +91,8 @@ func reachableRuns(l walLayout, snaps []repo.Snapshot) []reachable {
 //     holding it; WAL up to the segment holding it.
 //   - A transaction ID, whose time is not known before replay: the
 //     earliest snapshot of the newest stretch, and all its WAL.
+//   - The end (verify): the newest snapshot of the newest stretch, and
+//     all its WAL.
 func PlanPostgres(target string, snaps []repo.Snapshot, segs []repo.WALSegment, gaps []repo.Gap, p engine.Point, when func(time.Time) string) (*WALPlan, error) {
 	if len(snaps) == 0 {
 		return nil, &msg.Error{Code: msg.ExitNotFound, Message: msg.Message{
@@ -137,6 +139,9 @@ func PlanPostgres(target string, snaps []repo.Snapshot, segs []repo.WALSegment, 
 	case p.XID != "":
 		r := runs[len(runs)-1]
 		anchor, run, through = &r.snaps[0], r.run, r.run.last
+	case p.End:
+		r := runs[len(runs)-1]
+		anchor, run, through = &r.snaps[len(r.snaps)-1], r.run, r.run.last
 	case p.Before != "":
 		lsn, ok := pointLSN(p.Before)
 		if !ok {
@@ -207,6 +212,8 @@ func pointLSN(p engine.Position) (uint64, bool) {
 
 func describePoint(p engine.Point, when func(time.Time) string) string {
 	switch {
+	case p.End:
+		return "the end of the stored WAL"
 	case !p.Time.IsZero():
 		return when(p.Time)
 	case p.XID != "":

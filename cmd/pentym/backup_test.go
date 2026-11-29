@@ -15,7 +15,9 @@ import (
 
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
+	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
 )
@@ -145,8 +147,24 @@ func (c *cliEnv) runFake(args ...string) result {
 	var stdout, stderr bytes.Buffer
 	a := newApp(strings.NewReader(""), &stdout, &stderr, func(k string) string { return c.env[k] })
 	a.engineFor = fakeEngines
+	a.startersFor = func(*config.Config, string) ops.Starter { return noStarter{} }
 	code := a.execute(context.Background(), append([]string{"--config", c.config}, args...))
 	return result{code, stdout.String(), stderr.String()}
+}
+
+// Restore only asks for a side instance, which noStarter refuses.
+func (cliFakeEngine) Restore(ctx context.Context, req engine.RestoreRequest, start engine.StartFunc) (instance.Instance, *engine.Reached, error) {
+	inst, err := start(ctx, "17", req.DataDir)
+	return inst, nil, err
+}
+
+// noStarter is a machine with no way to start a side instance, so no
+// test starts a real one.
+type noStarter struct{}
+
+func (noStarter) Start(_ context.Context, spec instance.Spec) (instance.Instance, error) {
+	return nil, &msg.Error{Code: msg.ExitFailure, Message: msg.Message{Level: msg.LevelFailed, ID: instance.IDNoProvider,
+		Fact: "no instance provider could start " + spec.Engine + " " + spec.Version}}
 }
 
 // fakeEngines builds the fake engine for a target's engine.

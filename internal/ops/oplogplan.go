@@ -128,6 +128,7 @@ func PlanMongo(target string, snaps []repo.Snapshot, batches []repo.OplogBatch, 
 	case p.XID != "":
 		return nil, &msg.Error{Code: msg.ExitUsage, Message: msg.Message{Level: msg.LevelFailed, Target: target,
 			Fact: "MongoDB has no transaction IDs to restore to", Next: "restore to a time with --at"}}
+	case p.End:
 	case p.Before != "":
 		var ok bool
 		if before, ok = oplogTS(string(p.Before)); !ok {
@@ -145,6 +146,20 @@ func PlanMongo(target string, snaps []repo.Snapshot, batches []repo.OplogBatch, 
 			fact = "no snapshot lies within the captured oplog, so there is nothing to replay from"
 		}
 		return nil, unreachable(target, point, fact, nil, when)
+	}
+	if p.End {
+		// The newest snapshot of the newest run, and all the oplog after
+		// it.
+		r := runs[len(runs)-1]
+		anchor := r.snaps[len(r.snaps)-1]
+		anchorEnd, _ := oplogTS(anchor.EndPosition)
+		plan := &OplogPlan{Snapshot: anchor}
+		for _, b := range r.batches {
+			if anchorEnd.Less(b.Last) {
+				plan.Batches = append(plan.Batches, b)
+			}
+		}
+		return plan, nil
 	}
 	for _, r := range runs {
 		var anchor *repo.Snapshot
@@ -201,6 +216,9 @@ func positionReason(runs []oplogReach, ts repo.OplogTS) string {
 func oplogText(ts repo.OplogTS) string { return fmt.Sprintf("%d:%d", ts.T, ts.I) }
 
 func describeOplogPoint(p engine.Point, when func(time.Time) string) string {
+	if p.End {
+		return "the end of the stored oplog"
+	}
 	if !p.Time.IsZero() {
 		return when(p.Time)
 	}

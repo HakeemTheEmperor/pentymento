@@ -15,6 +15,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/cliout"
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
 )
@@ -52,6 +53,9 @@ type app struct {
 	upgradePlan func(*repo.Repository) ([]repo.Migration, error)
 	// engineFor, set by tests, replaces the engines.
 	engineFor engineFactory
+	// startersFor, set by tests, replaces the instance providers that
+	// start side instances.
+	startersFor func(cfg *config.Config, work string) ops.Starter
 	// tel is the logging and metrics facade for one-shot commands: logs go
 	// to stderr, and only with --debug.
 	tel *telemetry.Telemetry

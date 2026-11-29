@@ -90,6 +90,7 @@ func (a *app) runDoctor(ctx context.Context, target string) error {
 	checks = append(checks, dockerCheck)
 	checks = append(checks, doctorProviders(cfg, engines, versions, dockerOK))
 	checks = append(checks, a.doctorRepository(ctx, cfg))
+	checks = append(checks, doctorCanaries(cfg, target)...)
 
 	failed := 0
 	for _, c := range checks {
@@ -127,6 +128,33 @@ func (a *app) runDoctor(ctx context.Context, target string) error {
 		}}
 	}
 	return nil
+}
+
+// doctorCanaries reports each target's canary setting (PRD 7.11). The
+// canary is written by the agent while it captures; doctor does not
+// write to production.
+func doctorCanaries(cfg *config.Config, target string) []doctorCheck {
+	names := make([]string, 0, len(cfg.Targets))
+	for n := range cfg.Targets {
+		if target == "" || n == target {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	var out []doctorCheck
+	for _, n := range names {
+		t := cfg.Targets[n]
+		c := doctorCheck{Check: "canary " + n, Status: "ok", Result: "off"}
+		if t.Canary.Enabled {
+			who := t.Credentials.Canary.User
+			if who == "" {
+				who = "the client certificate"
+			}
+			c.Result = "on: the agent updates pentym.canary every " + cliout.Duration(t.Canary.Every()) + " as " + who + " while it captures, and verify checks it"
+		}
+		out = append(out, c)
+	}
+	return out
 }
 
 // doctorEngines returns the engines to check: the target's, the configured

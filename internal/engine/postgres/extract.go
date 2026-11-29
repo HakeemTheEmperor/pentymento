@@ -362,7 +362,7 @@ func (e *Engine) dumpRestore(ctx context.Context, side *pgconn.PgConn, sc instan
 	if err != nil {
 		return err
 	}
-	if err := e.checkToolVersion(ctx, dump, side); err != nil {
+	if err := e.checkToolVersion(ctx, "pg_dump", dump, side); err != nil {
 		return err
 	}
 	sidePass, err := toolrun.WriteSecretFile(e.Runner.SecretDir, ".pgpass", toolrun.PGPass(toolrun.PGPassEntry{
@@ -433,15 +433,15 @@ func (e *Engine) dumpRestore(ctx context.Context, side *pgconn.PgConn, sc instan
 
 // checkToolVersion makes sure pg_dump can read the side instance: it must
 // be at least the server's major version.
-func (e *Engine) checkToolVersion(ctx context.Context, dump string, side *pgconn.PgConn) error {
+func (e *Engine) checkToolVersion(ctx context.Context, tool, dump string, side *pgconn.PgConn) error {
 	var out bytes.Buffer
-	if err := e.Runner.Run(ctx, &toolrun.Cmd{Tool: "pg_dump", Path: dump, RunID: e.RunID, Args: []string{"--version"}, Stdout: &out}); err != nil {
+	if err := e.Runner.Run(ctx, &toolrun.Cmd{Tool: tool, Path: dump, RunID: e.RunID, Args: []string{"--version"}, Stdout: &out}); err != nil {
 		return err
 	}
 	m := pgDumpVersionRE.FindStringSubmatch(out.String())
 	server, _, _ := serverMajor(side)
 	if m == nil {
-		return fmt.Errorf("pg_dump --version said %q", strings.TrimSpace(out.String()))
+		return fmt.Errorf("%s --version said %q", tool, strings.TrimSpace(out.String()))
 	}
 	if v, _ := strconv.Atoi(m[1]); v < server {
 		return &msg.Error{Code: msg.ExitConfig, Message: msg.Message{

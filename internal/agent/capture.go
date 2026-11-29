@@ -17,6 +17,7 @@ import (
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
+	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
 // Monitoring defaults (PRD 9.1). The configuration keys come with
@@ -93,11 +94,13 @@ func (a *Agent) captureFor(ctx context.Context, t Target) error {
 			a.forceBackup(t, log, "capture is starting without a checkpoint to continue from")
 		}
 		mctx, stop := context.WithCancel(ctx)
-		monitorDone := make(chan struct{})
+		monitorDone, canaryDone := make(chan struct{}), make(chan struct{})
 		go func() { defer close(monitorDone); a.monitor(mctx, eng, et, s, log) }()
+		go func() { defer close(canaryDone); a.canary(mctx, eng, et, log) }()
 		err = eng.Capture(ctx, et, from, s)
 		stop()
 		<-monitorDone
+		<-canaryDone
 		switch {
 		case errors.Is(err, errors.ErrUnsupported):
 			return a.notCapturing(ctx, log, err)
@@ -375,6 +378,42 @@ func (a *Agent) monitor(ctx context.Context, eng engine.Engine, et engine.Target
 		lvl, advice := retainedAlert(h)
 		retainedLevel = report(log, retainedLevel, lvl, "WAL retained by the replication slot",
 			"retained_bytes", h.RetainedBytes, "limit_bytes", h.RetainedLimit, "advice", advice)
+	}
+}
+
+// canary updates the target's canary every interval while capture runs,
+// when it is enabled and the engine keeps one (PRD 7.11). A failed update
+// is logged once, and once more when updates work again; it never stops
+// capture.
+func (a *Agent) canary(ctx context.Context, eng engine.Engine, et engine.Target, log *slog.Logger) {
+	c, ok := eng.(engine.Canarist)
+	if !ok || !et.Config.Canary.Enabled {
+		return
+	}
+	every := et.Config.Canary.Every()
+	if a.o.CanaryInterval > 0 {
+		every = a.o.CanaryInterval
+	}
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	failing := false
+	for {
+		v, err := c.WriteCanary(ctx, et)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil && !failing:
+			failing = true
+			log.Warn("could not update the canary; verify will find it stale", "error", secrets.Scrub(err.Error()))
+		case err == nil && failing:
+			failing = false
+			log.Info("the canary is updated again", "seq", v.Seq)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
 	}
 }
 

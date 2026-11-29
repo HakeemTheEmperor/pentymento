@@ -127,6 +127,16 @@ func (r *reader) count(size int) int {
 	return n
 }
 
+// XactTime reads a commit or abort record's time: the time
+// pg_last_xact_replay_timestamp() reports once the record is replayed.
+func XactTime(r Record) (time.Time, bool) {
+	if (!IsCommit(r) && !IsAbort(r)) || len(r.Main) < 8 {
+		return time.Time{}, false
+	}
+	us := int64(binary.LittleEndian.Uint64(r.Main)) // #nosec G115 -- TimestampTz is signed
+	return pgEpoch.Add(time.Duration(us) * time.Microsecond), true
+}
+
 // ParseCommit reads a commit record (xactdesc.c ParseCommitRecord).
 func ParseCommit(r Record) (*Commit, error) {
 	if !IsCommit(r) {
