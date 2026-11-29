@@ -92,6 +92,11 @@ type BaseBackup struct {
 	// which captured WAL coverage is measured with; 0 for MongoDB.
 	WALSegmentSize int64
 	Inventory      json.RawMessage
+	// Catalog is a snapshot of the catalog read when the backup ended,
+	// for the catalog timeline (Postgres; SDD 6.3), and CatalogTime when it
+	// was read, by the server's clock. Empty when it could not be read.
+	Catalog     json.RawMessage
+	CatalogTime time.Time
 }
 
 // ArchiveSink receives a base backup's archives in order. A Postgres
@@ -150,6 +155,17 @@ type Event struct {
 type LogSink interface {
 	Segment(ctx context.Context, s Segment) error
 	Event(ctx context.Context, e Event) error
+}
+
+// CatalogStore keeps a target's catalog timeline (SDD 6.3): snapshots of
+// its catalog, by the time the server read them, that event detection
+// names what the log refers to with. A LogSink that implements it lets
+// capture detect events that need one (Postgres).
+type CatalogStore interface {
+	PutCatalog(ctx context.Context, at time.Time, data json.RawMessage) error
+	// CatalogTimes lists the stored snapshots' times, oldest first.
+	CatalogTimes(ctx context.Context) ([]time.Time, error)
+	Catalog(ctx context.Context, at time.Time) (json.RawMessage, error)
 }
 
 // Gap is a stretch of log that cannot be captured any more: a dropped or

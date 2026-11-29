@@ -258,6 +258,14 @@ While the agent holds a Postgres target's lease, it streams the target's WAL fro
 
 A slot keeps WAL until the agent stores it, so a stopped agent makes the server keep WAL until it returns. Set `max_slot_wal_keep_size` so a long outage cannot fill the server's disk; the slot is then invalidated instead, which the agent reports as a gap. Alert delivery (webhooks, Slack) and configurable thresholds come with notifications.
 
+**Event detection.** As WAL arrives, the agent finds `DROP TABLE`, `TRUNCATE` and `DROP DATABASE` in it, records each in the repository with its transaction ID, WAL position and time, logs a warning, and counts it in `pentym_events_detected_total`. The WAL holds no SQL, so pentym reads commit records:
+
+- A commit lists the relations whose statistics it drops, which are exactly the relations it drops: a table among them is a `DROP TABLE`, its TOAST table and indexes included.
+- A table that keeps its oid while the commit removes its storage was truncated, or rewritten (`VACUUM FULL`, `CLUSTER`, an `ALTER TABLE` that rewrites the table) or moved (`ALTER TABLE ... SET TABLESPACE`). pentym reads the catalog right after the commit: a rewrite swaps in a temporary table the commit drops, and a move changes the tablespace. Only a `TRUNCATE` is reported. `REINDEX`, views, temporary tables and system catalogs never are.
+- A database drop is placed at its drop record, not its commit: the database's files are gone from that record on.
+
+To name tables, which the WAL refers to by number, the agent keeps a **catalog timeline**: every 30 seconds, at each base backup, and right after a commit that may be a `TRUNCATE`, it reads every database that allows connections, as `credentials.backup` (which needs `CONNECT`, granted to `PUBLIC` by default), and stores the catalog in the repository when it changed. A table created and dropped between two reads is reported as an unknown table created after the last read, with its oid; a database the backup role cannot connect to is still listed, and its tables' events are unnamed. Events found again when capture resumes from a segment's start are stored once. `pentym events` lists them (it comes with `--before-event`).
+
 ### Oplog capture (MongoDB)
 
 While the agent holds a MongoDB target's lease, it tails the replica set's oplog, `local.oplog.rs`, with a tailable cursor (not a change stream, whose output `mongorestore --oplogReplay` cannot replay), connecting as `credentials.replication` or, without it, `credentials.backup`. The user needs `read` on the `local` database, which the backup user already has. A standalone server has no oplog: the agent holds its lease without capturing and says so, and its snapshots allow no point-in-time recovery.

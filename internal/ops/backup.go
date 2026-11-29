@@ -118,6 +118,15 @@ func (b *Backup) Run(ctx context.Context) (res *BackupResult, err error) {
 			s.WALSegmentSize = bb.WALSegmentSize
 		})
 		res.Snapshot, res.Stats, err = sw.Commit()
+		if err == nil && len(bb.Catalog) > 0 {
+			// The catalog timeline's snapshot at this backup (SDD 6.3); the
+			// backup stands without it.
+			if cerr := b.Repo.PutCatalog(ctx, tid, bb.CatalogTime, bb.Catalog); cerr != nil {
+				res.Warnings = append(res.Warnings, engine.Finding{Level: msg.LevelWarning,
+					Fact: "the catalog snapshot taken with the backup could not be stored: " + cerr.Error(),
+					Next: "pentym check"})
+			}
+		}
 		return err
 	})
 	if err != nil {

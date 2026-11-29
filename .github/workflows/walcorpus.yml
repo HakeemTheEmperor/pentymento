@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+
+# Writes the WAL corpus that TestWALCorpus decodes (Build Order C23): real
+# WAL from each supported Postgres version, with the catalog timeline read
+# beside it. Run it by hand, download the walcorpus artifact, and commit
+# its files to internal/engine/postgres/testdata/walcorpus.
+
+name: walcorpus
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    name: WAL corpus (postgres ${{ matrix.postgres }})
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ["16", "17", "18"]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PENTYM_TEST_POSTGRES: ${{ matrix.postgres }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: write the corpus
+        run: |
+          mkdir -p "$RUNNER_TEMP/walcorpus"
+          PENTYM_WRITE_WAL_CORPUS="$RUNNER_TEMP/walcorpus" \
+            go test -tags integration -count=1 -run 'TestPostgresEvents' -v ./internal/engine/postgres/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: walcorpus-pg${{ matrix.postgres }}
+          path: ${{ runner.temp }}/walcorpus/
+          if-no-files-found: error

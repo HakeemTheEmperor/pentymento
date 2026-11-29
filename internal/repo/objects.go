@@ -5,10 +5,13 @@ package repo
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/zeebo/blake3"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/backend"
 	"github.com/HakeemTheEmperor/pentymento/internal/lock"
@@ -195,6 +198,8 @@ type Event struct {
 	Type string `json:"type"`
 	// Object is the table, database or collection affected.
 	Object string `json:"object"`
+	// Database is the Postgres database a table event happened in.
+	Database string `json:"database,omitempty"`
 	// XID and LSN (Postgres) or OplogTS (MongoDB) locate the event.
 	XID      string    `json:"xid,omitempty"`
 	LSN      string    `json:"lsn,omitempty"`
@@ -203,9 +208,16 @@ type Event struct {
 	Time     time.Time `json:"time"`
 }
 
-// PutEvent records an event.
-func (r *Repository) PutEvent(ctx context.Context, e Event) error {
-	return r.putMeta(ctx, eventKey(e.Target, e.Time), e, backend.PutOptions{IfNotExists: true})
+// PutEvent records an event and reports whether it is new. An event
+// already recorded, the same type, object, transaction and position at
+// the same time, is not recorded again.
+func (r *Repository) PutEvent(ctx context.Context, e Event) (bool, error) {
+	h := blake3.Sum256([]byte(strings.Join([]string{e.Type, e.Object, e.Database, e.XID, e.LSN, e.OplogTS, e.Position}, "\x00")))
+	err := r.putMeta(ctx, eventKey(e.Target, e.Time, hex.EncodeToString(h[:8])), e, backend.PutOptions{IfNotExists: true})
+	if errors.Is(err, backend.ErrExists) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // Events returns a target's events from since on, oldest first.

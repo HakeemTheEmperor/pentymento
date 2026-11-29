@@ -156,6 +156,15 @@ func TestPostgresBackups(t *testing.T) {
 			}
 			reassemble(t, f, s)
 			t.Logf("first backup: %d MiB, %d MiB new", res.Stats.Bytes>>20, res.Stats.NewBytes>>20)
+			// The backup stored the catalog timeline's snapshot (SDD 6.3),
+			// read by the server's clock, naming the backed-up table.
+			times, err := f.admin(t).CatalogTimes(ctx, s.Target)
+			if err != nil || len(times) != 1 || times[0].Before(s.Start.Add(-time.Minute)) || len(res.Warnings) != 0 {
+				t.Fatalf("catalog timeline after the backup = %v, %v; warnings %+v", times, err, res.Warnings)
+			}
+			if data, err := f.admin(t).Catalog(ctx, s.Target, times[0]); err != nil || !strings.Contains(string(data), `"name":"orders"`) {
+				t.Errorf("the catalog snapshot = %.200s, %v", data, err)
+			}
 
 			// A small change to a contiguous range of rows, then a second
 			// backup.

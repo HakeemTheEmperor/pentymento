@@ -207,3 +207,16 @@ func ParseDatabaseDrop(r Record) (*DatabaseDrop, error) {
 	}
 	return &DatabaseDrop{XID: r.XID, LSN: r.LSN, End: r.End, Database: db}, nil
 }
+
+// Abort kinds (access/xact.h).
+const (
+	xactAbort         = 0x20
+	xactAbortPrepared = 0x40
+)
+
+// IsAbort reports whether a record is an abort or a prepared
+// transaction's abort.
+func IsAbort(r Record) bool {
+	op := r.Info & xactOpMask
+	return r.Rmgr == RmgrXact && (op == xactAbort || op == xactAbortPrepared)
+}

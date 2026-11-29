@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
@@ -39,6 +40,9 @@ type Engine struct {
 	RunID string
 	// Observer, if set, receives captured WAL as it arrives.
 	Observer WALObserver
+	// CatalogEvery is how often capture reads the catalog for event
+	// detection; 0 means CatalogInterval.
+	CatalogEvery time.Duration
 	// sideRoleExisted records whether the last restored cluster already
 	// had pentym's side role, so a rewind leaves it rather than dropping it.
 	sideRoleExisted bool
