@@ -38,9 +38,16 @@ ORDER BY c.oid`
 
 // readCatalog reads the catalog timeline's snapshot of the target's
 // cluster: every database that allows connections, each connected to in
-// turn as the backup role. Its time is the server's clock when the read
-// began, the clock commit records are stamped by. A database that cannot
-// be read is listed without its relations, so its drop is still named.
+// turn as the backup role. A database that cannot be read is listed
+// without its relations, so its drop is still named.
+//
+// Each read is timed by the server's clock, the clock commit records are
+// stamped by, and shows the catalog as of that time exactly: it runs in a
+// REPEATABLE READ transaction, whose view is fixed by its first statement,
+// the clock reading. A commit stamped at or after that time is not in it,
+// since a commit takes its time before it becomes visible. The databases
+// are read one after another, so each has its own time; the snapshot's
+// Time is the first read's, which also lists the databases.
 func (e *Engine) readCatalog(ctx context.Context, t engine.Target) (*Catalog, error) {
 	ctx, cancel := context.WithTimeout(ctx, catalogTimeout)
 	defer cancel()
@@ -53,22 +60,26 @@ func (e *Engine) readCatalog(ctx context.Context, t engine.Target) (*Catalog, er
 		return nil, err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	rows, err := query(ctx, conn, `SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint`)
-	if err != nil || len(rows) != 1 {
-		return nil, fmt.Errorf("read the server's clock: %w", err)
-	}
-	us, err := strconv.ParseInt(rows[0][0], 10, 64)
+	at, err := beginAt(ctx, conn)
 	if err != nil {
-		return nil, fmt.Errorf("read the server's clock: %w", err)
+		return nil, err
 	}
-	cat := &Catalog{Time: time.UnixMicro(us).UTC()}
+	cat := &Catalog{Time: at}
 	dbs, err := query(ctx, conn, `SELECT oid, datname, dattablespace FROM pg_database WHERE datallowconn ORDER BY oid`)
 	if err != nil {
 		return nil, fmt.Errorf("list the databases: %w", err)
 	}
-	current := t.Config.Database // the database conn is in
+	// conn's own database, in the same read.
+	current := t.Config.Database
 	if current == "" {
 		current = "postgres"
+	}
+	currentRels, err := relations(ctx, conn)
+	if err != nil {
+		return nil, fmt.Errorf("read the catalog of database %s: %w", current, err)
+	}
+	if err := conn.Exec(ctx, "COMMIT").Close(); err != nil {
+		return nil, err
 	}
 	for _, row := range dbs {
 		oid, err1 := parseOID(row[0])
@@ -77,25 +88,46 @@ func (e *Engine) readCatalog(ctx context.Context, t engine.Target) (*Catalog, er
 			return nil, fmt.Errorf("database %q: unreadable oids", row[1])
 		}
 		d := CatalogDB{OID: oid, Name: row[1], Tablespace: spc}
-		c := conn
-		if d.Name != current {
-			if c, err = e.connectDB(ctx, t, cred, d.Name, false); err != nil {
-				e.logger().Warn("cannot read a database's catalog; its tables' events will be unnamed",
-					"target", t.Name, "database", d.Name, "error", err.Error())
-				cat.Databases = append(cat.Databases, d)
-				continue
-			}
+		if d.Name == current {
+			d.Time, d.Relations = at, currentRels
+			cat.Databases = append(cat.Databases, d)
+			continue
 		}
-		d.Relations, err = relations(ctx, c)
-		if c != conn {
-			_ = c.Close(context.WithoutCancel(ctx))
+		c, err := e.connectDB(ctx, t, cred, d.Name, false)
+		if err != nil {
+			e.logger().Warn("cannot read a database's catalog; its tables' events will be unnamed",
+				"target", t.Name, "database", d.Name, "error", err.Error())
+			cat.Databases = append(cat.Databases, d)
+			continue
 		}
+		d.Time, err = beginAt(ctx, c)
+		if err == nil {
+			d.Relations, err = relations(ctx, c)
+		}
+		_ = c.Close(context.WithoutCancel(ctx))
 		if err != nil {
 			return nil, fmt.Errorf("read the catalog of database %s: %w", d.Name, err)
 		}
 		cat.Databases = append(cat.Databases, d)
 	}
 	return cat, nil
+}
+
+// beginAt starts a read-only REPEATABLE READ transaction and returns the
+// server's clock when its view of the database was fixed.
+func beginAt(ctx context.Context, conn *pgconn.PgConn) (time.Time, error) {
+	if err := conn.Exec(ctx, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").Close(); err != nil {
+		return time.Time{}, err
+	}
+	rows, err := query(ctx, conn, `SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint`)
+	if err != nil || len(rows) != 1 {
+		return time.Time{}, fmt.Errorf("read the server's clock: %w", err)
+	}
+	us, err := strconv.ParseInt(rows[0][0], 10, 64)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read the server's clock: %w", err)
+	}
+	return time.UnixMicro(us).UTC(), nil
 }
 
 func relations(ctx context.Context, conn *pgconn.PgConn) ([]CatalogRel, error) {
@@ -126,7 +158,11 @@ func parseOID(s string) (uint32, error) {
 func (c *Catalog) encode() (json.RawMessage, [32]byte, error) {
 	dbs := append([]CatalogDB(nil), c.Databases...)
 	sort.Slice(dbs, func(i, j int) bool { return dbs[i].OID < dbs[j].OID })
-	content, err := json.Marshal(dbs)
+	untimed := append([]CatalogDB(nil), dbs...)
+	for i := range untimed {
+		untimed[i].Time = time.Time{}
+	}
+	content, err := json.Marshal(untimed)
 	if err != nil {
 		return nil, [32]byte{}, err
 	}

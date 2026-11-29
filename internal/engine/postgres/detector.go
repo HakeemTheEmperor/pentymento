@@ -15,9 +15,16 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/engine/postgres/walrec"
 )
 
-// Bounds on what the detector holds in memory.
+// Bounds on what the detector holds in memory, and how far it looks.
 const (
 	maxCachedCatalogs = 8
+	// maxLook bounds how many stored snapshots a lookup reads to find one
+	// whose database was read on the right side of a commit.
+	maxLook = 8
+	// postMargin is how long after a commit's time its database must have
+	// been read for the read to show the commit: a commit takes its time a
+	// moment before it becomes visible.
+	postMargin = time.Second
 	// maxPendingDrops bounds database drops waiting for their commit.
 	maxPendingDrops = 1024
 )
@@ -156,42 +163,52 @@ func (d *detector) loop(ctx context.Context, every time.Duration) {
 	}
 }
 
-// before returns the newest snapshot read at or before at, or nil.
-func (d *detector) before(ctx context.Context, at time.Time) *Catalog {
+// before returns the newest snapshot that shows database db (0: the list
+// of databases) as it was at or before at, or nil. A snapshot begun before
+// at can have read db after it, so the database's own read time decides.
+func (d *detector) before(ctx context.Context, at time.Time, db uint32) *Catalog {
 	d.mu.Lock()
-	i := sort.Search(len(d.times), func(i int) bool { return d.times[i].After(at) })
-	var t time.Time
-	if i > 0 {
-		t = d.times[i-1]
-	}
+	times := append([]time.Time(nil), d.times...)
 	d.mu.Unlock()
-	if t.IsZero() {
-		return nil
+	i := sort.Search(len(times), func(i int) bool { return times[i].After(at) })
+	for j := i - 1; j >= 0 && j >= i-maxLook; j-- {
+		c, err := d.snapshot(ctx, times[j])
+		if err != nil {
+			d.log.Warn("cannot read the catalog timeline", "target", d.target, "error", err.Error())
+			return nil
+		}
+		if db == 0 || !c.readAt(db).After(at) {
+			return c
+		}
 	}
-	c, err := d.snapshot(ctx, t)
-	if err != nil {
-		d.log.Warn("cannot read the catalog timeline", "target", d.target, "error", err.Error())
-		return nil
-	}
-	return c
+	return nil
 }
 
-// after returns the oldest snapshot read after at, reading the catalog
-// now when none is stored yet.
-func (d *detector) after(ctx context.Context, at time.Time) *Catalog {
+// after returns the oldest snapshot that read database db at least
+// postMargin after at, so it shows a commit made at at. With none stored,
+// it reads the catalog now, and once more if that read came too soon.
+func (d *detector) after(ctx context.Context, at time.Time, db uint32) *Catalog {
+	need := at.Add(postMargin)
 	d.mu.Lock()
-	i := sort.Search(len(d.times), func(i int) bool { return d.times[i].After(at) })
-	var t time.Time
-	if i < len(d.times) {
-		t = d.times[i]
-	}
+	times := append([]time.Time(nil), d.times...)
 	d.mu.Unlock()
-	var c *Catalog
-	var err error
-	if t.IsZero() {
-		c, err = d.refresh(ctx)
-	} else {
-		c, err = d.snapshot(ctx, t)
+	i := sort.Search(len(times), func(i int) bool { return times[i].After(at) })
+	for j := i; j < len(times) && j < i+maxLook; j++ {
+		c, err := d.snapshot(ctx, times[j])
+		if err == nil && !c.readAt(db).Before(need) {
+			return c
+		}
+	}
+	c, err := d.refresh(ctx)
+	if err == nil {
+		if wait := need.Sub(c.readAt(db)); wait > 0 {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(min(wait, postMargin)):
+			}
+			c, err = d.refresh(ctx)
+		}
 	}
 	if err != nil {
 		d.log.Warn("cannot read the catalog after a commit; a TRUNCATE in it is reported unconfirmed", "target", d.target, "error", err.Error())
@@ -270,18 +287,20 @@ func (d *detector) commit(ctx context.Context, c *walrec.Commit) {
 	if !dbDrop && len(c.Dropped) == 0 && len(c.Stats) == 0 {
 		return // nearly every commit: it removes nothing
 	}
-	pre := d.before(ctx, c.Time)
 	if dbDrop {
-		d.emit(ctx, DatabaseDropEvent(dd, c, pre))
+		d.emit(ctx, DatabaseDropEvent(dd, c, d.before(ctx, c.Time, 0)))
 	}
-	det := ClassifyCommit(c, pre)
+	if len(c.Dropped) == 0 && len(c.Stats) == 0 {
+		return
+	}
+	det := ClassifyCommit(c, d.before(ctx, c.Time, c.Database))
 	for _, e := range det.Events {
 		d.emit(ctx, e)
 	}
 	if len(det.Candidates) == 0 {
 		return
 	}
-	post := d.after(ctx, c.Time)
+	post := d.after(ctx, c.Time, c.Database)
 	for _, cand := range det.Candidates {
 		if e := ConfirmTruncate(cand, post); e != nil {
 			d.emit(ctx, *e)

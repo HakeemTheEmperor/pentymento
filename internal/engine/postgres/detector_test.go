@@ -274,10 +274,10 @@ func TestDetectorRefresh(t *testing.T) {
 	if _, err := d2.refresh(context.Background()); err != nil || store.puts != 1 {
 		t.Errorf("after a restart: stored %d, %v", store.puts, err)
 	}
-	if c := d2.before(context.Background(), commitTime.Add(3*time.Minute)); c == nil || c.relation(appDB, 17000) == nil {
+	if c := d2.before(context.Background(), commitTime.Add(3*time.Minute), appDB); c == nil || c.relation(appDB, 17000) == nil {
 		t.Errorf("before = %+v", c)
 	}
-	if c := d2.before(context.Background(), commitTime.Add(-time.Hour)); c != nil {
+	if c := d2.before(context.Background(), commitTime.Add(-time.Hour), appDB); c != nil {
 		t.Errorf("a snapshot before the timeline began = %+v", c)
 	}
 }
@@ -300,5 +300,62 @@ func TestDetectorStreams(t *testing.T) {
 	d.feed(context.Background(), detSeg, page) // off stays off
 	if len(sink.got()) != 0 {
 		t.Error("detection came back on")
+	}
+}
+
+// timedCatalog is a snapshot begun at at whose app database was read at
+// appRead.
+func timedCatalog(at, appRead time.Time, rels []CatalogRel) *Catalog {
+	c := catalog(at, rels...)
+	c.Databases[1].Time = appRead
+	return c
+}
+
+// TestDetectorReadTimes: a snapshot is chosen by when it read the
+// commit's database, not when it began. A read begun before a DROP that
+// reached the database after it no longer holds the table, so the drop is
+// named from the snapshot before; and the catalog after a TRUNCATE must
+// have read its database at least postMargin after the commit, so a read
+// too close to it is not trusted to show the commit.
+func TestDetectorReadTimes(t *testing.T) {
+	store := &memStore{}
+	put := func(c *Catalog) {
+		data, _, _ := c.encode()
+		_ = store.PutCatalog(context.Background(), c.Time, data)
+	}
+	gone := slices.DeleteFunc(ordersRels(), func(r CatalogRel) bool { return r.OID == 16431 })
+	put(catalog(commitTime.Add(-time.Minute), ordersRels()...))
+	// Begun 100 ms before the drop; app read 50 ms after it.
+	put(timedCatalog(commitTime.Add(-100*time.Millisecond), commitTime.Add(50*time.Millisecond), gone))
+	// Begun after the TRUNCATE below, but its app read only 200 ms after.
+	truncAt := commitTime.Add(10 * time.Second)
+	put(timedCatalog(truncAt.Add(10*time.Millisecond), truncAt.Add(200*time.Millisecond), gone))
+	sink := &eventSink{}
+	var reads []time.Time
+	read := func(context.Context) (*Catalog, error) {
+		at := truncAt.Add(time.Duration(len(reads)+2) * time.Second)
+		reads = append(reads, at)
+		return timedCatalog(at, at, with(gone, 16400, func(r *CatalogRel) { r.Filenode = 16800 })), nil
+	}
+	d := newDetector("prod-pg", sink, store, read, slog.New(slog.NewTextHandler(io.Discard, nil)), detSeg)
+	if err := d.load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d.feed(context.Background(), 0, onePage(t, 0xD113,
+		commitRec(101, commitTime, []walrec.Locator{loc(16431)}, 16431),
+		commitRec(102, truncAt, []walrec.Locator{loc(16400)}),
+	))
+	want := []string{"DROP TABLE public.measurements_2026", "TRUNCATE public.orders"}
+	if got := sink.got(); !slices.Equal(got, want) {
+		t.Errorf("events = %q, want %q", got, want)
+	}
+	if len(reads) != 1 {
+		t.Errorf("the catalog was read %d times after the TRUNCATE, want once: the stored read came too soon", len(reads))
+	}
+	// Times stay out of the change digest: the same relations read later
+	// are not a change.
+	a, b := timedCatalog(commitTime, commitTime, gone), timedCatalog(truncAt, truncAt.Add(time.Second), gone)
+	if _, da, _ := a.encode(); func() bool { _, db, _ := b.encode(); return da != db }() {
+		t.Error("the same catalog read at another time counts as a change")
 	}
 }

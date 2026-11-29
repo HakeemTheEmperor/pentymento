@@ -35,6 +35,9 @@ type Catalog struct {
 type CatalogDB struct {
 	OID  uint32 `json:"oid"`
 	Name string `json:"name"`
+	// Time is when its relations were read, by the server's clock: they
+	// are the catalog as of that instant. Zero means the snapshot's Time.
+	Time time.Time `json:"time,omitzero"`
 	// Tablespace is the database's default tablespace, which a relation
 	// with tablespace 0 is in.
 	Tablespace uint32       `json:"tablespace"`
@@ -107,6 +110,15 @@ func (c *Catalog) byFilenode(db uint32, l walrec.Locator) *CatalogRel {
 		return x.byFile[[2]uint32{l.Tablespace, l.RelNumber}]
 	}
 	return nil
+}
+
+// readAt is when a database's relations were read: the catalog as of that
+// time.
+func (c *Catalog) readAt(db uint32) time.Time {
+	if x := c.db(db); x != nil && !x.db.Time.IsZero() {
+		return x.db.Time
+	}
+	return c.Time
 }
 
 func (c *Catalog) databaseName(db uint32) (string, bool) {
