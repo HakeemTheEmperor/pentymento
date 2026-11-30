@@ -100,8 +100,11 @@ func (a *app) runVerify(cmd *cobra.Command, name string, f *verifyFlags) error {
 		return err
 	}
 	progress.Start()
+	n := a.notifier(cfg, r, a.tel)
+	defer n.Flush(ctx, notifyFlush)
 	o := &ops.Verify{
-		Repo: r, Engine: eng, Target: engine.Target{Name: name, Config: t}, Preset: f.level,
+		Notifier: n,
+		Repo:     r, Engine: eng, Target: engine.Target{Name: name, Config: t}, Preset: f.level,
 		SnapshotID: f.snapshot, TimeLimit: limit, Identity: repo.CurrentIdentity(), Credential: cfg.Repository.Key,
 		Telemetry: a.tel, OnBytes: progress.Add, Instances: a.starters(cfg, work), WorkDir: work,
 	}

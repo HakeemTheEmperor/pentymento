@@ -94,6 +94,7 @@ var entries = []Entry{
 	{ID: "PTM-8001", Name: "capture-lease-held"},
 	{ID: "PTM-8002", Name: "backup-overdue"},
 	{ID: "PTM-8003", Name: "schedule-needs-full-slot"},
+	{ID: "PTM-9001", Name: "notification-undelivered"},
 }
 
 // Lookup returns the registry entry for an ID.

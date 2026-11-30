@@ -73,7 +73,7 @@ func (a *app) rootCommand() *cobra.Command {
 		a.keyCommand(),
 		a.repoCommand(),
 		a.doctorCommand(),
-		notifyCommand(),
+		a.notifyCommand(),
 		debugCommand(),
 	)
 	return root
@@ -129,17 +129,6 @@ func historyCommand() *cobra.Command {
 	c := stub("history <target>", "Show the operations journal", args("<target>"),
 		"Show the last 30 days of operations on prod-mg", "pentym history prod-mg --since 30d")
 	c.Flags().String("since", "", "show operations from this long ago, such as 30d")
-	return c
-}
-
-func notifyCommand() *cobra.Command {
-	c := group("notify", "Work with notifications",
-		"Send a sample critical alert to a channel", "pentym notify test --channel <name> --severity critical")
-	test := stub("test", "Send a sample notification", args(),
-		"Send a sample critical alert to a channel", "pentym notify test --channel <name> --severity critical")
-	test.Flags().String("channel", "", "the configured channel to send to")
-	test.Flags().String("severity", "", "severity of the sample: critical, warning or info")
-	c.AddCommand(test)
 	return c
 }
 

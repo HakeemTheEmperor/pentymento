@@ -106,10 +106,12 @@ func (a *app) runBackup(ctx context.Context, name, slot string) error {
 		return err
 	}
 	progress.Start()
+	n := a.notifier(cfg, r, a.tel)
+	defer n.Flush(ctx, notifyFlush)
 	b := &ops.Backup{
 		Repo: r, Engine: eng, Target: engine.Target{Name: name, Config: t},
 		Identity: repo.CurrentIdentity(), Credential: t.Credentials.Backup.Password,
-		Telemetry: a.tel, OnBytes: progress.Add,
+		Telemetry: a.tel, OnBytes: progress.Add, Notifier: n,
 	}
 	res, err := b.Run(ctx)
 	progress.Done()

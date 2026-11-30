@@ -23,6 +23,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/retention"
@@ -90,6 +91,7 @@ func (a *app) runAgent(ctx context.Context) error {
 	}
 	set := instance.NewSet(instance.NewEnv(work, cfg.Tools, &toolrun.Runner{Logger: tel.Component("toolrun")}), cfg.Providers())
 	var ag *agent.Agent
+	n := a.notifier(cfg, r, tel)
 	backupNow := func(ctx context.Context, t agent.Target) (any, error) {
 		eng, err := a.newEngine(ag.Config(), t.Config)
 		if err != nil {
@@ -97,7 +99,7 @@ func (a *app) runAgent(ctx context.Context) error {
 		}
 		b := &ops.Backup{
 			Repo: r, Engine: eng, Target: engine.Target{Name: t.Name, Config: t.Config},
-			Identity: repo.CurrentIdentity(), Credential: t.Config.Credentials.Backup.Password, Telemetry: tel,
+			Identity: repo.CurrentIdentity(), Credential: t.Config.Credentials.Backup.Password, Telemetry: tel, Notifier: n,
 		}
 		res, err := b.Run(ctx)
 		if err != nil {
@@ -106,8 +108,9 @@ func (a *app) runAgent(ctx context.Context) error {
 		return a.backupReport(t.Name, res), nil
 	}
 	engineFor := func(t agent.Target) (engine.Engine, error) { return a.newEngine(ag.Config(), t.Config) }
-	jobs := a.scheduledJobs(r, tel, work, func() *config.Config { return ag.Config() }, backupNow)
-	ag, err = agent.New(agent.Options{Config: cfg, Repo: r, Telemetry: tel, Cleanup: set.CleanLeftovers, Backup: backupNow, Engine: engineFor, Jobs: jobs})
+	jobs := a.scheduledJobs(r, tel, n, work, func() *config.Config { return ag.Config() }, backupNow)
+	ag, err = agent.New(agent.Options{Config: cfg, Repo: r, Telemetry: tel, Cleanup: set.CleanLeftovers, Backup: backupNow, Engine: engineFor,
+		Jobs: jobs, Notifier: n})
 	if err != nil {
 		return err
 	}
@@ -168,7 +171,7 @@ func (a *app) runAgent(ctx context.Context) error {
 // verify (the standard preset), prune (the whole repository's retention
 // policy, without asking) and check (a sample of the target's data), each
 // journaled as the one-shot command is.
-func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, work string, cfg func() *config.Config,
+func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, n *notify.Notifier, work string, cfg func() *config.Config,
 	backup func(context.Context, agent.Target) (any, error)) map[string]agent.JobFunc {
 	return map[string]agent.JobFunc{
 		scheduler.JobBackup: func(ctx context.Context, t agent.Target) error {
@@ -184,13 +187,14 @@ func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, work s
 			o := &ops.Verify{
 				Repo: r, Engine: eng, Target: engine.Target{Name: t.Name, Config: t.Config}, Preset: ops.PresetStandard,
 				Identity: repo.CurrentIdentity(), Credential: c.Repository.Key, Telemetry: tel,
-				Instances: a.starters(c, work), WorkDir: work,
+				Instances: a.starters(c, work), WorkDir: work, Notifier: n,
 			}
 			_, err = o.Run(ctx)
 			return err
 		},
 		scheduler.JobPrune: func(ctx context.Context, _ agent.Target) error {
 			p := a.pruner(cfg(), r, tel)
+			p.Notifier = n
 			pl, err := p.Plan(ctx)
 			if err != nil {
 				return err
@@ -202,7 +206,7 @@ func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, work s
 			return err
 		},
 		scheduler.JobCheck: func(ctx context.Context, t agent.Target) error {
-			_, integrity, err := checkJournaled(ctx, r, t.Name, t.ID,
+			_, integrity, err := checkJournaled(ctx, r, n, t.Name, t.ID,
 				repo.CheckOptions{Target: t.ID, Sample: repo.DefaultCheckSample}, cfg().Repository.Key)
 			return firstErr(err, integrity)
 		},

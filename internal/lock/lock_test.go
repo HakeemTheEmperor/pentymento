@@ -455,8 +455,16 @@ func TestLeaseTakeoverAfterKill(t *testing.T) {
 	if sinceRenew < LeaseLength || sinceRenew > LeaseLength+LeaseRenew+LeaseCheck+time.Second {
 		t.Errorf("takeover %s after the last renewal, want 2m to 2m45s", sinceRenew)
 	}
-	if g := byName(s, s.holder()).lease.Generation(); g != 2 {
+	nh := byName(s, s.holder())
+	if g := nh.lease.Generation(); g != 2 {
 		t.Errorf("new holder's generation = %d, want 2", g)
+	}
+	// The new holder reports the failover once, naming the dead holder.
+	if from, ok := nh.lease.TakenOver(); !ok || from.Host != dead.name {
+		t.Errorf("TakenOver = %+v, %v; want %s", from, ok, dead.name)
+	}
+	if _, ok := nh.lease.TakenOver(); ok {
+		t.Error("TakenOver reported the failover twice")
 	}
 }
 
@@ -476,6 +484,12 @@ func TestLeaseGracefulRelease(t *testing.T) {
 	}
 	if d := s.changedAt() - releasedAt; d > LeaseCheck+time.Second {
 		t.Errorf("takeover %s after release, want within one check (15s)", d)
+	}
+	// A released lease is handed over, not failed over; nor is the first.
+	for _, a := range s.agents {
+		if from, ok := a.lease.TakenOver(); ok {
+			t.Errorf("%s reports taking over from %+v after a graceful release", a.name, from)
+		}
 	}
 }
 

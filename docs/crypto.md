@@ -11,8 +11,9 @@ Pentymento implements no cryptographic primitive. It uses:
 | Argon2id | `golang.org/x/crypto/argon2` | Passphrase and paper-key slots |
 | BLAKE3 (keyed and key-derivation modes) | `github.com/zeebo/blake3` | Chunk IDs, chunker gear table |
 | CSPRNG | `crypto/rand` | Every key, nonce and salt |
+| HMAC-SHA-256 | `crypto/hmac`, `crypto/sha256` | Webhook signatures (`X-Pentym-Signature`) only, so any receiver can verify them; never for backup data |
 
-A test fails the build if any other cryptographic package is imported.
+A test fails the build if any other cryptographic package is imported, or if the HMAC packages are imported anywhere but the webhook code.
 
 ## Keys
 

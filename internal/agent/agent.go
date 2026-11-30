@@ -24,6 +24,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/lock"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
@@ -89,6 +90,8 @@ type Options struct {
 	HeavyJobs int
 	// SchedulerClock drives the scheduler; nil means the real clock.
 	SchedulerClock scheduler.Clock
+	// Notifier delivers alerts (PRD 7.12); nil sends none.
+	Notifier *notify.Notifier
 	// OnLease, if set, is told when this agent gains or loses a target's
 	// lease.
 	OnLease func(target string, held bool, generation uint64)
@@ -284,8 +287,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	n := len(a.targets)
 	a.mu.Unlock()
 
-	hbDone := make(chan struct{})
+	hbDone, notifyDone := make(chan struct{}), make(chan struct{})
 	go a.heartbeatLoop(runCtx, hbDone)
+	a.checkSlots(runCtx)
+	go func() { defer close(notifyDone); a.o.Notifier.Run(runCtx) }()
 	a.ready.Store(true)
 	a.log.Info("agent started", "agent_id", a.id, "host", a.o.Host, "targets", n)
 
@@ -296,6 +301,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer scancel()
 	cancel()
 	<-hbDone
+	<-notifyDone
 	err := a.stopAll(sctx)
 	a.bgCancel() // forced backups commit nothing when stopped
 	bgDone := make(chan struct{})
@@ -308,8 +314,19 @@ func (a *Agent) Run(ctx context.Context) error {
 	if herr := a.heartbeat(sctx, repo.StateStopped); herr != nil {
 		err = errors.Join(err, fmt.Errorf("write the final heartbeat: %w", herr))
 	}
+	// Alerts raised while stopping, such as a backup cut short; what is
+	// left waits in the outbox for the next process.
+	a.o.Notifier.Flush(sctx, min(shutdownFlush, time.Until(deadlineOf(sctx))))
 	a.log.Info("agent stopped")
 	return err
+}
+
+// deadlineOf is ctx's deadline, or a minute from now without one.
+func deadlineOf(ctx context.Context) time.Time {
+	if d, ok := ctx.Deadline(); ok {
+		return d
+	}
+	return time.Now().Add(time.Minute)
 }
 
 func sortedNames(m map[string]config.Target) []string {
@@ -421,6 +438,9 @@ func (a *Agent) leaseLoop(ctx context.Context, tl *targetLoop) {
 			a.setHeld(tl, true, gen)
 			t := tl.target()
 			t.Generation = gen
+			if from, ok := tl.lease.TakenOver(); ok {
+				a.notifyFailover(ctx, t, from, gen)
+			}
 			stopCapture = a.startCapture(ctx, t, log)
 			startSchedules(t)
 		case !may && stopCapture != nil:
