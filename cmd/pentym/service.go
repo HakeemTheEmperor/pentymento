@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/agent"
+	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/service"
 )
@@ -44,7 +45,14 @@ func (a *app) serviceSpec() (service.Spec, error) {
 	if err != nil {
 		return service.Spec{}, err
 	}
-	return service.Spec{OS: runtime.GOOS, Executable: exe, ConfigPath: cfg}, nil
+	spec := service.Spec{OS: runtime.GOOS, Executable: exe, ConfigPath: cfg}
+	// The secret files the config names, such as the agent key init
+	// saved, must be readable by the service's account too. A config that
+	// does not load is reported when the agent starts.
+	if c, err := config.Load(cfg, nil); err == nil {
+		spec.SecretFiles = c.SecretFiles()
+	}
+	return spec, nil
 }
 
 // serviceManager returns the manager for this machine's service manager.

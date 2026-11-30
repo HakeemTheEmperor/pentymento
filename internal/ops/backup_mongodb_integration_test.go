@@ -50,20 +50,17 @@ func mgServerWith(t *testing.T, mg *dbtest.MongoDB, n int) (engine.Target, *mong
 	pw := make([]byte, 12)
 	_, _ = rand.Read(pw)
 	password := "backup-" + hex.EncodeToString(pw)
-	roles := bson.A{bson.D{{Key: "role", Value: "backup"}, {Key: "db", Value: "admin"}}}
-	if mg.ReplicaSet != "" {
-		roles = append(roles, bson.D{{Key: "role", Value: "read"}, {Key: "db", Value: "local"}})
-	}
-	if err := admin.Database("admin").RunCommand(ctx, bson.D{{Key: "createUser", Value: "pentym_backup"},
-		{Key: "pwd", Value: password}, {Key: "roles", Value: roles}}).Err(); err != nil {
-		t.Fatal(err)
-	}
 	_, _ = rand.Read(pw)
 	restorePassword := "restore-" + hex.EncodeToString(pw)
-	if err := admin.Database("admin").RunCommand(ctx, bson.D{{Key: "createUser", Value: "pentym_restore"},
-		{Key: "pwd", Value: restorePassword}, {Key: "roles", Value: bson.A{bson.D{{Key: "role", Value: "restore"}, {Key: "db", Value: "admin"}}}}}).Err(); err != nil {
+	// The users pentym init --print-mongo generates (Build Order C32):
+	// every test that uses this server shows they suffice.
+	script, err := (&mongodb.Engine{}).RoleScript(engine.RoleOptions{Passwords: map[string]string{
+		engine.BackupRole: password, engine.RestoreRole: restorePassword,
+	}})
+	if err != nil {
 		t.Fatal(err)
 	}
+	mg.Mongosh(t, script)
 	orders := admin.Database("app").Collection("orders")
 	note := make([]byte, 64)
 	docs := make([]any, 0, 5000)

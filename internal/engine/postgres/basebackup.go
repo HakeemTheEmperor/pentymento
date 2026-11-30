@@ -122,6 +122,8 @@ func (e *Engine) nativeBaseBackup(ctx context.Context, t engine.Target, sink eng
 		NoWait:        true, // do not wait for WAL archiving: the WAL is included
 		TablespaceMap: true,
 		Manifest:      true,
+		// The server reads no faster than max_rate (PRD 4.3).
+		MaxRate: maxRateKB(t),
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("BASE_BACKUP: %w", err)
@@ -228,6 +230,9 @@ func (e *Engine) pgBasebackup(ctx context.Context, t engine.Target, sink engine.
 		Args: []string{"--dbname=" + conninfo(t.Config, cred, ""), "--pgdata=-", "--format=tar",
 			"--wal-method=fetch", "--no-manifest", "--label=pentym " + e.RunID, "--verbose"},
 	}
+	if kb := maxRateKB(t); kb > 0 {
+		cmd.Args = append(cmd.Args, "--max-rate="+strconv.Itoa(int(kb))+"k")
+	}
 	pw, err := e.password(ctx, t.Name, cred)
 	if err != nil {
 		return nil, err
@@ -290,4 +295,11 @@ func (e *Engine) pgBasebackup(ctx context.Context, t engine.Target, sink engine.
 // findTool finds a client tool in tools.postgres, then on PATH.
 func (e *Engine) findTool(name string) (string, error) {
 	return toolrun.Find(name, "postgres", e.ToolDirs, e.LookPath)
+}
+
+// maxRateKB is the target's max_rate in kilobytes per second, as
+// BASE_BACKUP MAX_RATE and pg_basebackup --max-rate take it; 0 means no
+// cap. The config limits it to 32 kB/s to 1 GB/s, which Postgres accepts.
+func maxRateKB(t engine.Target) int32 {
+	return int32(t.Config.Rate() >> 10) // #nosec G115 -- at most 1 GB/s, 1048576 kB/s
 }

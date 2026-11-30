@@ -149,6 +149,15 @@ func (m *Manager) prepare(ctx context.Context, rep *Report) error {
 			return fmt.Errorf("let %s read %s: %w: %s", windowsUser, dir, err, strings.TrimSpace(string(out)))
 		}
 		rep.Steps = append(rep.Steps, "let "+windowsUser+" read "+dir)
+		for _, f := range s.SecretFiles {
+			if !m.Sys.Exists(f) {
+				continue
+			}
+			if out, err := m.Sys.Run(ctx, "icacls", f, "/grant", windowsUser+":R"); err != nil {
+				return fmt.Errorf("let %s read %s: %w: %s", windowsUser, f, err, strings.TrimSpace(string(out)))
+			}
+			rep.Steps = append(rep.Steps, "let "+windowsUser+" read "+f)
+		}
 		return nil
 	case "darwin":
 		for _, d := range []string{darwinHome, darwinLogDir} {
@@ -163,6 +172,15 @@ func (m *Manager) prepare(ctx context.Context, rep *Report) error {
 			return fmt.Errorf("give %s to %s: %w", s.ConfigPath, s.User(), err)
 		}
 		rep.Steps = append(rep.Steps, "made "+s.ConfigPath+" readable by "+s.User()+" only")
+	}
+	for _, f := range s.SecretFiles {
+		if !m.Sys.Exists(f) {
+			continue
+		}
+		if err := m.Sys.Own(f, s.User(), 0o600, false); err != nil {
+			return fmt.Errorf("give %s to %s: %w", f, s.User(), err)
+		}
+		rep.Steps = append(rep.Steps, "made "+f+" readable by "+s.User()+" only")
 	}
 	return nil
 }

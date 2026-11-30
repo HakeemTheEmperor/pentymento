@@ -186,3 +186,25 @@ targets:
 		wantConfigError(t, err, IDInvalid, tt.want)
 	}
 }
+
+func TestPlaintextSecretList(t *testing.T) {
+	dir := files(t, map[string]string{"config.yaml": "allow_plaintext_secrets: true\ntargets:\n  t:\n    engine: postgres\n    credentials:\n      backup:\n        user: u\n        password: hunter2\n      restore:\n        user: r\n        password: env:R\n"})
+	c, err := Load(filepath.Join(dir, "config.yaml"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.PlaintextSecrets(); len(got) != 1 || got[0] != "targets.t.credentials.backup.password" {
+		t.Errorf("PlaintextSecrets = %v", got)
+	}
+}
+
+func TestSecretFiles(t *testing.T) {
+	dir := files(t, map[string]string{"config.yaml": "repository:\n  key: file:/etc/pentym/agent.key\ntargets:\n  t:\n    engine: postgres\n    credentials:\n      backup:\n        user: u\n        password: file:/etc/pentym/secrets/b\n      restore:\n        user: r\n        password: env:R\n      replication:\n        user: x\n        password: file:/etc/pentym/secrets/b\n"})
+	c, err := Load(filepath.Join(dir, "config.yaml"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(c.SecretFiles(), ","); got != "/etc/pentym/agent.key,/etc/pentym/secrets/b" {
+		t.Errorf("SecretFiles = %s", got)
+	}
+}

@@ -20,14 +20,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/devtools/dbtest"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine/postgres"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
-	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
 // newestClientTools is the newest PostgreSQL client tool directory on a
@@ -64,16 +62,9 @@ func TestPostgresExtract(t *testing.T) {
 				t.Fatal(err)
 			}
 			target.Config.Database = cfg.Database
-			rsRef, _ := secrets.ParseRef("env:RS_PW")
-			target.Config.Credentials.Restore = config.Credential{User: "pentym_restore", Password: rsRef}
-			eng.Resolver = secrets.Resolver{Getenv: func(k string) string {
-				return map[string]string{"BK_PW": "backup-pw", "RS_PW": "restore-pw"}[k]
-			}}
 			eng.ToolDirs = newestClientTools()
 
 			pgSQL(t, dsn, "DROP TABLE orders") // the shared server's; this test makes its own
-			pgSQL(t, dsn, "CREATE ROLE pentym_restore LOGIN PASSWORD 'restore-pw'")
-			pgSQL(t, dsn, "GRANT USAGE, CREATE ON SCHEMA public TO pentym_restore")
 			pgSQL(t, dsn, "CREATE TABLE customers (id serial PRIMARY KEY, name text NOT NULL)")
 			pgSQL(t, dsn, "INSERT INTO customers (name) SELECT 'c' || i FROM generate_series(1, 10) AS i")
 			pgSQL(t, dsn, `CREATE TABLE orders (id bigserial PRIMARY KEY, customer_id int REFERENCES customers,

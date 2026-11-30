@@ -39,6 +39,7 @@ IDs are permanent: an ID is never reused and never changes meaning.
 | [PTM-2010](PTM-2010.md) | mongodb-role-too-privileged |
 | [PTM-2011](PTM-2011.md) | mongodb-standalone |
 | [PTM-2012](PTM-2012.md) | mongodb-sharded-unsupported |
+| [PTM-2013](PTM-2013.md) | postgres-restore-cannot-create |
 | [PTM-3001](PTM-3001.md) | repository-format-newer |
 | [PTM-3002](PTM-3002.md) | repository-not-found |
 | [PTM-3003](PTM-3003.md) | repository-exists |

@@ -54,36 +54,54 @@ func TestDoctor(t *testing.T) {
 	}
 	c.mustInit()
 
-	r := c.pentym("--json", "doctor")
+	r := c.runFake("--json", "doctor")
 	checks := doctorReport(t, r)
 	var names []string
+	byName := map[string]doctorCheck{}
 	for _, ch := range checks {
 		names = append(names, ch.Check)
+		byName[ch.Check] = ch
 	}
-	if strings.Join(names, ",") != "postgres server,postgres tools,docker,instance providers,repository,canary prod-pg" {
+	if strings.Join(names, ",") != "postgres server,postgres tools,docker,instance providers,repository,repository filesystem,secrets,"+
+		"backup role prod-pg,tls prod-pg,versions prod-pg,canary prod-pg" {
 		t.Errorf("checks = %v", names)
 	}
 	checkConsistent(t, r, checks)
-	if cn := checks[len(checks)-1]; cn.Status != "ok" || !strings.HasPrefix(cn.Result, "on: the agent updates pentym.canary every ") ||
+	if cn := byName["canary prod-pg"]; cn.Status != "ok" || !strings.HasPrefix(cn.Result, "on: the agent updates pentym.canary every ") ||
 		!strings.HasSuffix(cn.Result, " as pentym_canary while it captures, and verify checks it") {
 		t.Errorf("canary check = %+v", cn)
 	}
-	repo := checks[len(checks)-2]
-	if repo.Status != "ok" || !strings.Contains(repo.Result, "conditional create: yes (tested)") {
+	if repo := byName["repository"]; repo.Status != "ok" || !strings.Contains(repo.Result, "conditional create: yes (tested)") {
 		t.Errorf("repository check = %+v", repo)
+	}
+	if fs := byName["repository filesystem"]; fs.Status == "failed" {
+		t.Errorf("filesystem check = %+v", fs)
+	}
+	// The fake engine's backup role is a superuser.
+	if b := byName["backup role prod-pg"]; b.Status != "warning" || !strings.Contains(b.Result, "superuser") || b.Next == "" {
+		t.Errorf("backup role check = %+v", b)
+	}
+	if tls := byName["tls prod-pg"]; tls.Status != "ok" {
+		t.Errorf("tls check = %+v", tls)
+	}
+	if v := byName["versions prod-pg"]; !strings.HasPrefix(v.Result, "postgres 17.2; ") {
+		t.Errorf("versions check = %+v", v)
+	}
+	if s := byName["secrets"]; s.Status != "ok" {
+		t.Errorf("secrets check = %+v", s)
 	}
 	if r.stderr != "" {
 		t.Errorf("--json wrote to stderr: %s", r.stderr)
 	}
 
 	// Text: a table on stdout, and next steps for what is not ok.
-	r = c.pentym("doctor", "prod-pg")
+	r = c.runFake("doctor", "prod-pg")
 	if !strings.HasPrefix(r.stdout, "CHECK") || !strings.Contains(r.stdout, "repository") {
 		t.Errorf("stdout:\n%s", r.stdout)
 	}
 	checkConsistent(t, r, checks)
 
-	if r := c.pentym("--json", "doctor", "nosuch"); r.code != msg.ExitNotFound || errorDoc(t, r).Message != "no target nosuch in the config" {
+	if r := c.runFake("--json", "doctor", "nosuch"); r.code != msg.ExitNotFound || errorDoc(t, r).Message != "no target nosuch in the config" {
 		t.Errorf("doctor nosuch: exit %d, %s", r.code, r.stdout)
 	}
 }
@@ -94,7 +112,7 @@ func TestDoctorWithoutTargets(t *testing.T) {
 	c := newCLIEnv(t, "")
 	r := c.pentym("--json", "doctor")
 	checks := doctorReport(t, r)
-	if len(checks) != 7 || checks[0].Check != "postgres server" || checks[2].Check != "mongodb server" {
+	if len(checks) != 9 || checks[0].Check != "postgres server" || checks[2].Check != "mongodb server" || checks[8].Check != "secrets" {
 		t.Fatalf("checks = %+v", checks)
 	}
 	for _, ch := range checks[:4] {
