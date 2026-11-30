@@ -4,9 +4,12 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -82,12 +85,24 @@ func TestSecretLeakCLI(t *testing.T) {
 	}
 
 	root := newApp(nil, &bytes.Buffer{}, &bytes.Buffer{}, nil).rootCommand()
+	bundles := 0
 	walk(root, func(c *cobra.Command) {
 		path := strings.Fields(c.CommandPath())[1:]
-		args := append(path, stubArgs(c)...)
 		for _, mode := range [][]string{{"-v", "--debug"}, {"--json"}, {"--color=always", "--ascii"}} {
-			runCLI(append(append([]string{"--config", good}, mode...), args...)...)
-			runCLI(append(append([]string{"--config", bad}, mode...), args...)...)
+			for _, cfg := range []string{good, bad} {
+				args := append(path, stubArgs(c)...)
+				var bundle string
+				if c.CommandPath() == "pentym debug bundle" {
+					// Into the test's directory, and what it holds is scanned too.
+					bundles++
+					bundle = filepath.Join(t.TempDir(), fmt.Sprintf("bundle-%d.zip", bundles))
+					args = append(args, "--output", bundle)
+				}
+				runCLI(append(append([]string{"--config", cfg}, mode...), args...)...)
+				if bundle != "" {
+					outputs = append(outputs, zipText(t, bundle))
+				}
+			}
 		}
 	})
 
@@ -107,4 +122,28 @@ func TestSecretLeakCLI(t *testing.T) {
 	}
 
 	leaktest.Scan(t, "CLI output", canaries, outputs...)
+}
+
+// zipText returns every file of a zip archive, joined, or "" when there is
+// no archive.
+func zipText(t *testing.T, path string) string {
+	t.Helper()
+	z, err := zip.OpenReader(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = z.Close() }()
+	var b strings.Builder
+	for _, f := range z.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(&b, io.LimitReader(rc, 64<<20))
+		_ = rc.Close()
+	}
+	return b.String()
 }

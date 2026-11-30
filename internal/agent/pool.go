@@ -14,6 +14,22 @@ import (
 type Pool struct {
 	slots   chan struct{}
 	waiting atomic.Int64
+	// gauge, if set, is told the queue depth each time it changes.
+	gauge func(int)
+}
+
+// observe reports the queue depth to gauge from now on; set it before
+// the pool is used.
+func (p *Pool) observe(gauge func(int)) {
+	p.gauge = gauge
+	gauge(0)
+}
+
+func (p *Pool) wait(delta int64) {
+	n := p.waiting.Add(delta)
+	if p.gauge != nil {
+		p.gauge(int(n))
+	}
 }
 
 // NewPool returns a pool of n slots (at least one).
@@ -32,12 +48,12 @@ func (p *Pool) Waiting() int { return int(p.waiting.Load()) }
 
 // Do runs fn once a slot is free, or returns ctx's error.
 func (p *Pool) Do(ctx context.Context, fn func() error) error {
-	p.waiting.Add(1)
+	p.wait(1)
 	select {
 	case p.slots <- struct{}{}:
-		p.waiting.Add(-1)
+		p.wait(-1)
 	case <-ctx.Done():
-		p.waiting.Add(-1)
+		p.wait(-1)
 		return ctx.Err()
 	}
 	defer func() { <-p.slots }()

@@ -64,6 +64,8 @@ Unknown keys are rejected with the file and line, so a misspelt key never passes
 | `notify.channels.<name>.secret` | A [secret reference](#secrets) to the key `webhook` payloads are signed with; optional |
 | `notify.channels.<name>.jobs`, `.targets` | For a `heartbeat` channel: the jobs it pings for (`backup`, `verify`, `prune`, `check`; default `backup`) and the targets (default all) |
 | `notify.routes[].channels`, `.targets`, `.events`, `.min_severity` | Which alerts go to which channels; see [Notifications](#notifications) |
+| `log.file` | An absolute path where the agent also writes its log, as JSON lines; off when empty. See [Logs](logging.md#log-file) |
+| `log.max_size_mb`, `log.max_files` | When `log.file` is rotated, in MiB, and how many old files are kept; defaults `50` and `5` |
 | `catch_up.auto` | Let `pentym status` run catch-up itself for a target whose capture lease has expired; default `false`, when status prints the `pentym catch-up` command instead |
 
 A target name is lowercase letters, digits, `-` and `_`, starts with a letter or digit, and is at most 63 characters. Two names that differ only in `-` and `_` are not allowed, because environment overrides cannot tell them apart.

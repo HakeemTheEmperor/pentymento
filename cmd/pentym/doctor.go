@@ -68,13 +68,22 @@ func (a *app) runDoctor(ctx context.Context, target string) error {
 	if err != nil {
 		return err
 	}
-	engines, err := doctorEngines(cfg, target)
+	checks, err := a.doctorChecks(ctx, cfg, target)
 	if err != nil {
 		return err
 	}
+	return a.printDoctor(checks)
+}
+
+// doctorChecks runs every check, for doctor and debug bundle.
+func (a *app) doctorChecks(ctx context.Context, cfg *config.Config, target string) ([]doctorCheck, error) {
+	engines, err := doctorEngines(cfg, target)
+	if err != nil {
+		return nil, err
+	}
 	workDir, err := cfg.WorkDirPath()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	runner := &toolrun.Runner{SecretDir: instance.SecretDir(workDir), Logger: a.tel.Component("toolrun")}
 	env := instance.NewEnv(workDir, cfg.Tools, runner)
@@ -93,7 +102,11 @@ func (a *app) runDoctor(ctx context.Context, target string) error {
 	checks = append(checks, a.doctorRepository(ctx, cfg))
 	checks = append(checks, a.doctorBucket(ctx, cfg)...)
 	checks = append(checks, doctorCanaries(cfg, target)...)
+	return checks, nil
+}
 
+// printDoctor prints the checks and fails when one failed.
+func (a *app) printDoctor(checks []doctorCheck) error {
 	failed := 0
 	for _, c := range checks {
 		if c.Status == "failed" {

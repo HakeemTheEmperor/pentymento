@@ -69,12 +69,12 @@ func (a *app) rootCommand() *cobra.Command {
 		a.pinCommand(),
 		a.unpinCommand(),
 		a.dumpCommand(),
-		historyCommand(),
+		a.historyCommand(),
 		a.keyCommand(),
 		a.repoCommand(),
 		a.doctorCommand(),
 		a.notifyCommand(),
-		debugCommand(),
+		a.debugCommand(),
 	)
 	return root
 }
@@ -123,19 +123,4 @@ func group(use, short string, ex ...string) *cobra.Command {
 			return newUsageError(cmd, fmt.Sprintf("%s needs a subcommand: %s", cmd.CommandPath(), strings.Join(names, ", ")))
 		},
 	}
-}
-
-func historyCommand() *cobra.Command {
-	c := stub("history <target>", "Show the operations journal", args("<target>"),
-		"Show the last 30 days of operations on prod-mg", "pentym history prod-mg --since 30d")
-	c.Flags().String("since", "", "show operations from this long ago, such as 30d")
-	return c
-}
-
-func debugCommand() *cobra.Command {
-	c := group("debug", "Collect diagnostics",
-		"Collect a redacted support archive", "pentym debug bundle")
-	c.AddCommand(stub("bundle", "Collect a redacted support archive", args(),
-		"Collect a redacted support archive", "pentym debug bundle"))
-	return c
 }

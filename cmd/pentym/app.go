@@ -13,6 +13,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/backend"
 	"github.com/HakeemTheEmperor/pentymento/internal/cliout"
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
@@ -59,6 +60,9 @@ type app struct {
 	startersFor func(cfg *config.Config, work string) ops.Starter
 	// clock, set by tests, replaces the clock status judges ages with.
 	clock func() time.Time
+	// observe, when set, is told about every storage request, for the
+	// agent's metrics.
+	observe backend.Observer
 	// tel is the logging and metrics facade for one-shot commands: logs go
 	// to stderr, and only with --debug.
 	tel *telemetry.Telemetry

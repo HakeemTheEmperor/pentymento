@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"testing"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -68,6 +69,14 @@ func (a *app) agentCommand() *cobra.Command {
 
 // runAgent runs the agent until a signal stops it (SDD 9.4, 9.5).
 func (a *app) runAgent(ctx context.Context) error {
+	// Storage requests are timed from the first one (SDD 10.2).
+	metrics := telemetry.NewMetrics()
+	a.observe = func(op string, d time.Duration, err error) {
+		metrics.BackendRequestDuration.WithLabelValues(op).Observe(d.Seconds())
+		if err != nil {
+			metrics.BackendRequestErrors.WithLabelValues(op).Inc()
+		}
+	}
 	cfg, r, err := a.openRepo(ctx)
 	if err != nil {
 		return err
@@ -79,12 +88,12 @@ func (a *app) runAgent(ctx context.Context) error {
 	if a.opts.debug {
 		level = slog.LevelDebug
 	}
-	// Services log JSON to stdout; a terminal gets text.
-	logger, err := telemetry.NewLogger(a.stdout, a.opts.logFormat, a.printer.OutTerminal, level)
+	logger, closeLogs, err := a.agentLogger(cfg, level)
 	if err != nil {
 		return err
 	}
-	tel := telemetry.New(logger, telemetry.NewMetrics())
+	defer closeLogs()
+	tel := telemetry.New(logger, metrics)
 	work, err := cfg.WorkDirPath()
 	if err != nil {
 		return err
@@ -212,6 +221,50 @@ func (a *app) scheduledJobs(r *repo.Repository, tel *telemetry.Telemetry, n *not
 		},
 	}
 }
+
+// agentLogger is the agent's logger (SDD 10.1): JSON on stdout for a
+// service and text in a terminal; a copy, as JSON, in log.file when it is
+// set, rotated by size; and warnings and errors in the Windows Event Log.
+// The returned function closes the file and the Event Log.
+func (a *app) agentLogger(cfg *config.Config, level slog.Level) (*slog.Logger, func(), error) {
+	sinks := []telemetry.Sink{{W: a.stdout, Format: a.opts.logFormat, TTY: a.printer.OutTerminal}}
+	var closers []func() error
+	var extra []slog.Handler
+	if p := cfg.Log.File; p != "" {
+		f, err := telemetry.OpenRotatingFile(p, cfg.Log.MaxSize(), cfg.Log.Keep())
+		if err != nil {
+			return nil, nil, &msg.Error{Code: msg.ExitConfig, Err: err, Message: msg.Message{
+				Level: msg.LevelFailed, Fact: "cannot open the log file " + p, Cause: err.Error(),
+				Next: "check log.file in the config, and that the agent's user can write to its directory",
+			}}
+		}
+		closers = append(closers, f.Close)
+		sinks = append(sinks, telemetry.Sink{W: f, Format: telemetry.FormatJSON})
+	}
+	// Not from tests: they would write to the machine's real Event Log.
+	if !testing.Testing() {
+		events, closeEvents, err := telemetry.OpenEventLog(eventSource)
+		if err == nil && events != nil {
+			extra = append(extra, events)
+			closers = append(closers, closeEvents)
+		} // no Event Log: stdout and the file still have everything
+	}
+	logger, err := telemetry.NewTeeLogger(level, sinks, extra...)
+	if err != nil {
+		for _, c := range closers {
+			_ = c()
+		}
+		return nil, nil, err
+	}
+	return logger, func() {
+		for _, c := range closers {
+			_ = c()
+		}
+	}, nil
+}
+
+// eventSource is the agent's Windows Event Log source.
+const eventSource = "pentym"
 
 func (a *app) agentReloadCommand() *cobra.Command {
 	return &cobra.Command{

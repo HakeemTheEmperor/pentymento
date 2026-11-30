@@ -20,6 +20,14 @@ Every line carries four fields, empty when they don't apply:
 
 Secrets never appear in logs: they are shown as `[redacted]`, or as their reference, such as `env:PGPASSWORD`.
 
+### Log file
+
+With `log.file` set, the agent also writes every line, as JSON, to that file. When the file would pass `log.max_size_mb` (default 50 MiB) it is renamed to `<file>.1`, older ones shift up to `<file>.<log.max_files>` (default 5) and the oldest is deleted, so the log never takes more than about 300 MiB. The file and its directory are created readable by the agent's user only. One-shot commands do not write to it. `pentym debug bundle` includes its last 1 MiB.
+
+### Windows Event Log
+
+On Windows, the agent also writes its warnings and errors to the Application event log, under the source `pentym`: event ID 2 for a warning, 3 for an error, with the message and its fields as text. The service installer registers the source; an agent run by hand before that still writes events, which Event Viewer shows with a note that the source is not registered.
+
 ## Progress
 
 Long operations report bytes processed, rate, time remaining and deduplication so far, on stderr:

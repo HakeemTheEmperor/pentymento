@@ -92,6 +92,9 @@ type Options struct {
 	SchedulerClock scheduler.Clock
 	// Notifier delivers alerts (PRD 7.12); nil sends none.
 	Notifier *notify.Notifier
+	// WindowInterval and UsageInterval refresh the repository-derived
+	// metrics; zero means the defaults.
+	WindowInterval, UsageInterval time.Duration
 	// OnLease, if set, is told when this agent gains or loses a target's
 	// lease.
 	OnLease func(target string, held bool, generation uint64)
@@ -115,7 +118,10 @@ type Agent struct {
 	log     *slog.Logger
 	uploads *Pool
 	heavy   *scheduler.Limiter
-	ready   atomic.Bool
+	// windowNow asks the metrics loop to refresh the PITR window, when a
+	// lease is gained.
+	windowNow chan struct{}
+	ready     atomic.Bool
 
 	mu      sync.Mutex
 	cfg     *config.Config
@@ -224,6 +230,12 @@ func newAgent(o Options) (*Agent, error) {
 	if o.SchedulerClock == nil {
 		o.SchedulerClock = scheduler.SystemClock
 	}
+	if o.WindowInterval == 0 {
+		o.WindowInterval = WindowInterval
+	}
+	if o.UsageInterval == 0 {
+		o.UsageInterval = UsageInterval
+	}
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
@@ -232,16 +244,19 @@ func newAgent(o Options) (*Agent, error) {
 	ident := repo.CurrentIdentity()
 	a := &Agent{
 		o: o, id: id, cfg: o.Config,
-		holder:   lock.CurrentHolder(ident.User, o.Host, id),
-		log:      o.Telemetry.Component("agent"),
-		uploads:  NewPool(runtime.GOMAXPROCS(0)),
-		heavy:    scheduler.NewLimiter(o.HeavyJobs),
-		targets:  map[string]*targetLoop{},
-		forced:   map[string]bool{},
-		started0: map[string]bool{},
-		live:     map[string]LiveCapture{},
+		holder:    lock.CurrentHolder(ident.User, o.Host, id),
+		log:       o.Telemetry.Component("agent"),
+		uploads:   NewPool(runtime.GOMAXPROCS(0)),
+		heavy:     scheduler.NewLimiter(o.HeavyJobs),
+		windowNow: make(chan struct{}, 1),
+		targets:   map[string]*targetLoop{},
+		forced:    map[string]bool{},
+		started0:  map[string]bool{},
+		live:      map[string]LiveCapture{},
 	}
 	a.bgCtx, a.bgCancel = context.WithCancel(context.Background())
+	queue := o.Telemetry.Metrics.UploadQueueDepth
+	a.uploads.observe(func(n int) { queue.Set(float64(n)) })
 	if a.o.Capture == nil && a.o.Engine != nil {
 		a.o.Capture = a.captureFor
 	}
@@ -287,8 +302,9 @@ func (a *Agent) Run(ctx context.Context) error {
 	n := len(a.targets)
 	a.mu.Unlock()
 
-	hbDone, notifyDone := make(chan struct{}), make(chan struct{})
+	hbDone, notifyDone, metricsDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go a.heartbeatLoop(runCtx, hbDone)
+	go a.metricsLoop(runCtx, metricsDone)
 	a.checkSlots(runCtx)
 	go func() { defer close(notifyDone); a.o.Notifier.Run(runCtx) }()
 	a.ready.Store(true)
@@ -302,6 +318,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	cancel()
 	<-hbDone
 	<-notifyDone
+	<-metricsDone
 	err := a.stopAll(sctx)
 	a.bgCancel() // forced backups commit nothing when stopped
 	bgDone := make(chan struct{})
@@ -483,6 +500,12 @@ func (a *Agent) setHeld(tl *targetLoop, held bool, gen uint64) {
 	}
 	name := tl.target().Name
 	a.o.Telemetry.Metrics.LeaseHeld.WithLabelValues(name).Set(v)
+	if held {
+		select {
+		case a.windowNow <- struct{}{}:
+		default: // one is pending already
+		}
+	}
 	if a.o.OnLease != nil {
 		a.o.OnLease(name, held, gen)
 	}

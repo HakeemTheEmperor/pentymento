@@ -163,6 +163,26 @@ It first prints what it will delete: per target, the snapshots kept and forgotte
 
 Sends a sample alert to one configured channel now, through the same code as real alerts, and says whether it arrived: `--channel <name>` (required) and `--severity info|warning|critical` (default `warning`). A heartbeat channel gets a ping. It exits with code 1 when delivery fails ([PTM-9001](../errors/PTM-9001.md)), with the cause; `--json` prints `{"channel", "severity", "delivered", "error"}`. The attempt is journaled when the repository unlocks without a prompt. See [Notifications](config.md#notifications) for channels and routes.
 
+## `pentym history <target>`
+
+Shows a target's operations from the repository's journal, oldest first: time, operation, result, duration, who ran it from which host, and the detail (why it failed or was skipped, or what it did). Operations include backups, captures and gaps, verify runs, restores, scheduled runs and their skips, notification attempts, pins and failovers. `--since` (default `30d`) sets how far back; months older than `retention.journal`, which prune summarised, show as totals per operation and result. `--json` prints `{"target", "since", "entries", "summaries"}`, each entry as the journal stores it. It unlocks the repository with any key slot, and exits with code 5 for a target the repository and the config do not know.
+
+## `pentym debug bundle`
+
+Writes a zip archive for a bug report or support request, `pentym-debug-<host>-<time>.zip` in the current directory unless `--output` names another file; it never overwrites one. The archive holds:
+
+| File | What |
+| --- | --- |
+| `version.json` | pentym's version, commit, Go version and platform |
+| `config.yaml` | The configuration as pentym read it, includes and environment overrides applied: secret references only, plaintext secrets as `[plaintext secret]` |
+| `doctor.json` | Every `pentym doctor` check |
+| `agent.log` | The last 1 MiB of `log.file`, when it is set |
+| `journal.json` | The last 7 days of the journal, at most 500 entries, when the repository unlocks with `repository.key` without a prompt |
+| `agent-status.json`, `metrics.txt` | The running agent's live status and metrics, when it answers on its control socket |
+| `README.txt` | What is in the archive, and why anything is left out |
+
+Every file is scrubbed again of the secrets the configuration's `env:` and `file:` references resolve to, and of anything that looks like a password or credentials in a URL. Journal entries and logs still name targets, hosts, users, tables and times: read the archive before you send it. `--json` prints the path and the files.
+
 ## `pentym pin <snapshot>`
 
 Pins a snapshot, by the full ID `pentym list` shows: prune keeps it whatever the retention rules say, until it is unpinned. `--reason` records why, such as `--reason "pre-migration"`; `pentym list` shows it. It unlocks the repository with any key slot and is journaled.
