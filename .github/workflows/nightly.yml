@@ -111,6 +111,27 @@ jobs:
     steps:
       - run: echo "no soak test yet"
 
+  links:
+    # Build Order C33: external links in the documentation. Relative links,
+    # anchors and glossary terms are checked offline on every PR (make
+    # lint); outside sites are checked here, so one being down never blocks
+    # a change. pentymento.dev and the release pages exist from v1.0.
+    name: external links
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: lycheeverse/lychee-action@v2
+        with:
+          fail: true
+          args: >-
+            --no-progress --max-retries 3 --accept 200,206,429
+            --exclude-path docs/design
+            --exclude '^https?://(www\.)?pentymento\.dev'
+            --exclude '^https://github\.com/HakeemTheEmperor/pentymento/releases'
+            --exclude '^https?://(127\.0\.0\.1|localhost)'
+            './**/*.md'
+
   golden:
     # Placeholder: golden repositories must stay readable.
     name: golden repositories

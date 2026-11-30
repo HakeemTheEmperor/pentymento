@@ -175,9 +175,9 @@ Indigo is the brand colour; status colours are conventional and kept separate, b
 | Ink | `#1C1B22` | `#ECEBF2` | Body text, single-colour logo |
 | Muted | `#5B5A66` | `#A09FAB` | Secondary text |
 | Surface | `#FAFAF7` | `#16151B` | Backgrounds, social preview, terminal theme |
-| OK | `#1F9D57` | `#4ADE80` | Success states |
-| Warning | `#C98A0B` | `#FBBF24` | Warnings |
-| Critical | `#D14343` | `#F87171` | Errors, failures, gaps |
+| OK | `#1A8148` | `#4ADE80` | Success states |
+| Warning | `#966708` | `#FBBF24` | Warnings |
+| Critical | `#CF3B3B` | `#F87171` | Errors, failures, gaps |
 
 ### 7.1 Rules
 
@@ -531,3 +531,4 @@ Questions and misuse reports go to the project contact address. Enforcement star
 | 13 | Presence | GitHub import path for now; `pentymento.dev`; ghcr, Homebrew tap, Scoop bucket; `pentymento` org reserved |
 | 14 | Asset kit | SVG masters in `docs/brand/`; logo, favicon, social preview, banner, terminal theme, demo scripts |
 | 15 | Trademark | Unregistered ™; forks renamed; "for/with Pentymento" allowed |
+| 16 | Status colours (light) | Darkened when the asset kit was built so they pass WCAG AA on the light surface: OK `#1A8148`, Warning `#966708`, Critical `#CF3B3B` |

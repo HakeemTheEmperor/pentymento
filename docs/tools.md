@@ -75,3 +75,9 @@ The window lasts a few seconds. It never touches production: it applies only to 
 **Loading collections into production (MongoDB).** For each collection, `mongodump --archive --db=<db> --collection=<collection>` reads it from the side instance as its superuser and is piped straight into `mongorestore --archive --stopOnError --nsInclude --nsFrom --nsTo` against production, as the target's restore user, so the collection is renamed on the way in and nothing is written to disk. (`mongodump` has no `--nsInclude`, which only `mongorestore` has; it selects one collection per run.) Its indexes come along. Each password reaches its tool in its own temporary `--config` file. `mongorestore` cannot load in one transaction, so if it fails, pentym drops the collections it was creating; none of them existed before.
 
 **Rewinding (MongoDB).** `--mode=rewind` runs the same restore and replay with the side instance's data directory in `--data-dir`, then flushes it to disk, drops the side instance's superuser, so only the deployment's own users remain, and shuts the server down. The result is the data directory of a standalone server.
+
+## Limitations
+
+- `pg_dump`, `pg_restore`, `pg_amcheck` and `mongodump` versions matter: Postgres tools must be at least the server's major version, and `mongodump` must come from the MongoDB Database Tools (version 100 or later), not an old server package. `pentym doctor` checks both.
+- MongoDB loads cannot run in one transaction: a failed load drops the collections it created, but an interrupted pentym can leave a partly loaded collection under its safe name.
+- A Postgres side instance cannot run as root; restore and verify as another user, or with Docker.

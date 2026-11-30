@@ -40,7 +40,7 @@ BASE ?= origin/main
 # with it.
 RACE ?= $(if $(filter 1,$(shell $(GO) env CGO_ENABLED)),-race,)
 
-.PHONY: test test-integration bench benchstat lint leaktest commits messages licenses vulncheck gosec
+.PHONY: test test-integration bench benchstat lint brand leaktest commits messages licenses vulncheck gosec
 
 ## test: unit tests (no Docker needed)
 test:
@@ -62,12 +62,20 @@ benchstat:
 	$(GO) run golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION) $(OLD) $(NEW)
 	$(GO) run golang.org/x/perf/cmd/benchstat@$(BENCHSTAT_VERSION) -format csv $(OLD) $(NEW) 2>/dev/null | $(GO) run ./internal/devtools/benchcheck
 
-## lint: go vet, golangci-lint, staticcheck and the licence-header check
+## lint: go vet, golangci-lint, staticcheck, the licence-header check, the
+## documentation check (links, anchors, glossary) and the brand exports
 lint:
 	$(GO) vet -tags $(TAGS) ./...
 	$(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION) run ./...
 	$(GO) run honnef.co/go/tools/cmd/staticcheck@$(STATICCHECK_VERSION) -tags $(TAGS) ./...
 	$(GO) run ./internal/devtools/headercheck
+	$(GO) run ./internal/devtools/docscheck
+	$(GO) run ./internal/devtools/brandexport -check
+
+## brand: make the brand kit's PNG and ICO exports from its SVG masters
+## (docs/brand/README.md says how the masters are made)
+brand:
+	$(GO) run ./internal/devtools/brandexport
 
 ## leaktest: secret-leak tests: run pentym with known fake secrets and scan
 ## every output for them (tests named TestSecretLeak...)

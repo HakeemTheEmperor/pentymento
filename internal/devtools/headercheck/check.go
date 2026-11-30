@@ -15,7 +15,7 @@ var copyrightRE = regexp.MustCompile(`^Copyright \d{4}(-\d{4})? Toluwalase Akiny
 
 // hashCommentExts are file extensions whose comments start with "#".
 var hashCommentExts = map[string]bool{
-	".yml": true, ".yaml": true, ".sh": true, ".conf": true, ".toml": true,
+	".yml": true, ".yaml": true, ".sh": true, ".conf": true, ".toml": true, ".py": true,
 }
 
 // hashCommentNames are file names whose comments start with "#".

@@ -1,6 +1,46 @@
 # Commands
 
-Every command has `--help` with examples, prints its result on stdout (as JSON with `--json`), and exits with a stable [exit code](exit-codes.md). This page covers the commands that are built so far: `init`, `key`, `check`, `repo`, `doctor`, `backup`, `list`, `dump`, `agent` and `agent reload`.
+Every command has `--help` with examples, prints its result on stdout (as JSON with `--json`), and exits with a stable [exit code](exit-codes.md). Defaults are listed together in [Defaults](defaults.md).
+
+| Command | Does | Key slot |
+| --- | --- | --- |
+| [`pentym init`](#pentym-init) | Create an encrypted repository; print the minimal roles | creates them |
+| [`pentym key`](#pentym-key) `add`, `list`, `remove`, `export`, `rotate` | Manage key slots | full (`list`: none) |
+| [`pentym doctor`](#pentym-doctor-target) | Check tools, versions, privileges, TLS and storage | none |
+| [`pentym backup`](#pentym-backup-target) | Take a snapshot now | any |
+| [`pentym list`](#pentym-list) | List snapshots | any |
+| [`pentym status`](#pentym-status) | Show recovery windows, agents and the last verify | any |
+| [`pentym events`](#pentym-events-target) | List detected destructive events | any |
+| [`pentym restore`](#pentym-restore-target) | Restore to a point and load what was lost | full |
+| [`pentym verify`](#pentym-verify-target) | Prove a snapshot restores | full |
+| [`pentym check`](#pentym-check-target) | Check repository integrity | full |
+| [`pentym prune`](#pentym-prune) | Apply the retention policy | full |
+| [`pentym pin`](#pentym-pin-snapshot), [`unpin`](#pentym-unpin-snapshot) | Keep a snapshot, or let retention decide again | any |
+| [`pentym dump`](#pentym-dump-snapshot) | Export a snapshot as a plain file | full |
+| [`pentym catch-up`](#pentym-catch-up-target) | Store the log retained while no agent captured | any |
+| [`pentym history`](#pentym-history-target) | Show the operations journal | any |
+| [`pentym agent`](#pentym-agent) | Run continuous capture and the scheduler | agent |
+| [`pentym agent install`](#pentym-agent-install), [`uninstall`, `start`, `stop`](#pentym-agent-uninstall-start-stop) | Manage the agent's service | none |
+| [`pentym agent reload`](#pentym-agent-reload) | Reload the running agent's config | none |
+| [`pentym repo`](#pentym-repo) `rebuild-index`, `upgrade` | Maintain the repository | any, full |
+| [`pentym notify test`](#pentym-notify-test) | Send a sample alert | none |
+| [`pentym debug bundle`](#pentym-debug-bundle) | Collect a redacted support archive | none |
+
+## Global flags
+
+Every command takes these:
+
+| Flag | Meaning |
+| --- | --- |
+| `--config <file>` | The config file; default `$PENTYM_CONFIG`, else `/etc/pentym/config.yaml` (Linux), `/usr/local/etc/pentym/config.yaml` (macOS) or `%ProgramData%\pentym\config.yaml` (Windows). See [Configuration](config.md#where-the-file-is) |
+| `--json` | Print the result as JSON on stdout, and a failure as an error document ([exit codes](exit-codes.md)) |
+| `-q`, `--quiet` | Print only results and errors |
+| `-v`, `--verbose` | Print more detail, such as message IDs |
+| `--color auto\|always\|never` | Colour output; default `auto`: colour on a terminal, but not with `NO_COLOR` set, in CI (`CI` set) or with `TERM=dumb` |
+| `--ascii` | ASCII instead of Unicode symbols: `OK`, `WARN`, `FAIL`, `->` and `...` for `✓`, `!`, `✗`, `→` and `…` |
+| `--log-format text\|json` | The log format; default text in a terminal, JSON otherwise ([Logs](logging.md)) |
+| `--debug` | Print the structured debug log to stderr |
+| `--version` | Print the version and exit |
 
 Secrets never go on the command line. Flags that take a passphrase take a [secret reference](config.md#secrets) such as `env:NAME` or `file:/path`, and refuse a plain value. In a terminal, pentym asks for passphrases instead, without echoing them.
 
@@ -175,7 +215,7 @@ Checks what pentym needs on this machine and for each target, and prints one row
 | `instance providers` | The `instance_provider` order and what each can start |
 | `repository` | The repository's storage (a local directory or an S3 bucket), its capabilities, and a conditional-create test compared with what `init` recorded |
 | `canary <target>` | Whether the target's canary is on, how often the agent updates it and as whom. doctor does not write to production |
-| `bucket object lock` | For an S3 bucket: its default Object Lock retention, and a warning when it outlasts `retention.pitr_window`, so prune's deletes would fail ([PTM-3008](../errors/PTM-3008.md)) |
+| `bucket object lock` | For an S3 bucket: its default Object Lock retention, and a warning when it outlasts `retention.pitr_window`, so what prune deletes stays stored until the lock ends ([PTM-3008](../errors/PTM-3008.md)) |
 | `bucket lifecycle rules` | For an S3 bucket: a warning for each enabled lifecycle rule that expires repository objects or moves them to another storage class ([PTM-3009](../errors/PTM-3009.md)) |
 | `repository filesystem` | For a local repository: its filesystem, and a warning on a network filesystem (NFS, SMB, 9P, a network drive) or one pentym cannot classify (FUSE), where exclusive create and rename may not be atomic, so locks and capture leases may not hold |
 | `secrets` | A warning listing each secret written in the config in plaintext (allowed only with `allow_plaintext_secrets`) |

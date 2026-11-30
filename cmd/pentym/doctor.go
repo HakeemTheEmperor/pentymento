@@ -375,7 +375,8 @@ func (a *app) doctorRepository(ctx context.Context, cfg *config.Config) doctorCh
 
 // doctorBucket checks an S3 bucket's settings against the retention
 // policy (PRD 7.10): an Object Lock default retention longer than the PITR
-// window makes prune's deletes fail, and lifecycle rules can expire or
+// window keeps what prune deletes stored, or makes its deletes fail, until
+// the lock ends, and lifecycle rules can expire or
 // move repository objects behind pentym's back.
 func (a *app) doctorBucket(ctx context.Context, cfg *config.Config) []doctorCheck {
 	if !cfg.Repository.S3.IsSet() {
@@ -403,7 +404,7 @@ func (a *app) doctorBucket(ctx context.Context, cfg *config.Config) []doctorChec
 		lockCheck.Status, lockCheck.Result = "ok", "no default retention"
 	case st.LockRetention > window:
 		lockCheck.Status = "warning"
-		lockCheck.Result = fmt.Sprintf("%s retention of %s is longer than retention.pitr_window (%s): prune's deletes of older log segments, snapshots and packs fail until it ends",
+		lockCheck.Result = fmt.Sprintf("%s retention of %s is longer than retention.pitr_window (%s): what prune deletes stays stored, and billed, until it ends",
 			st.LockMode, cliout.Duration(st.LockRetention), cliout.Duration(window))
 		lockCheck.Next = "shorten the bucket's default retention to the PITR window or less, or lengthen the window; see docs/errors/PTM-3008"
 	default:
