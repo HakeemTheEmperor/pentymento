@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+#
+# The agent's config for one target. Secrets are references to the
+# environment, filled from the pentym-prod-pg Secret; nothing secret is here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pentym-prod-pg
+  labels:
+    app.kubernetes.io/name: pentym
+    app.kubernetes.io/instance: prod-pg
+data:
+  config.yaml: |
+    repository:
+      s3:
+        bucket: pentym-backups
+        prefix: prod
+        region: us-east-1
+        credentials:
+          access_key_id: env:AWS_ACCESS_KEY_ID
+          secret_access_key: env:AWS_SECRET_ACCESS_KEY
+      # An agent key slot: it can write backups, never read them.
+      key: env:PENTYM_AGENT_KEY
+    targets:
+      prod-pg:
+        engine: postgres
+        host: postgres.prod.svc.cluster.local
+        port: 5432
+        database: app
+        sslmode: require
+        credentials:
+          backup:
+            user: pentym_backup
+            password: env:PGPASSWORD_BACKUP
+          replication:
+            user: pentym_repl
+            password: env:PGPASSWORD_REPL
+        schedule:
+          backup: "daily 02:00"
+        timezone: UTC

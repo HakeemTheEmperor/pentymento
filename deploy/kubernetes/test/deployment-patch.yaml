@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pentym-prod-pg
+spec:
+  template:
+    spec:
+      containers:
+        - name: pentym
+          image: pentym:ci
+          imagePullPolicy: Never
+          volumeMounts:
+            - name: repo
+              mountPath: /repo
+      volumes:
+        - name: repo
+          hostPath:
+            path: /tmp/pentym-repo
+            type: DirectoryOrCreate

@@ -122,61 +122,21 @@ func stubArgs(c *cobra.Command) []string {
 	return a
 }
 
-// implemented lists the commands that are built; every other command is a
-// stub.
-var implemented = map[string]bool{
-	"pentym backup":             true,
-	"pentym list":               true,
-	"pentym check":              true,
-	"pentym doctor":             true,
-	"pentym key rotate":         true,
-	"pentym repo upgrade":       true,
-	"pentym repo rebuild-index": true,
-	"pentym init":               true,
-	"pentym key add":            true,
-	"pentym key list":           true,
-	"pentym key remove":         true,
-	"pentym key export":         true,
-	"pentym dump":               true,
-	"pentym agent":              true,
-	"pentym agent reload":       true,
-	"pentym catch-up":           true,
-	"pentym status":             true,
-	"pentym restore":            true,
-	"pentym events":             true,
-	"pentym verify":             true,
-	"pentym prune":              true,
-	"pentym pin":                true,
-	"pentym unpin":              true,
-	"pentym notify test":        true,
-	"pentym history":            true,
-	"pentym debug bundle":       true,
-}
-
-func TestStubsAreNotImplemented(t *testing.T) {
+// TestEveryCommandIsBuilt runs every command, with placeholder arguments
+// and no config: none reports that it is not built.
+func TestEveryCommandIsBuilt(t *testing.T) {
 	root := newApp(nil, &bytes.Buffer{}, &bytes.Buffer{}, nil).rootCommand()
 	walk(root, func(c *cobra.Command) {
 		if c.HasSubCommands() && c.Name() != "agent" {
 			return // groups need a subcommand
 		}
-		path := strings.Fields(c.CommandPath())[1:]
-		argv := append(path, stubArgs(c)...)
+		argv := append(strings.Fields(c.CommandPath())[1:], stubArgs(c)...)
 		if c.CommandPath() == "pentym debug bundle" {
 			argv = append(argv, "--output", filepath.Join(t.TempDir(), "bundle.zip")) // never into the source tree
 		}
 		r := pentym(t, argv...)
-		if implemented[c.CommandPath()] {
-			if r.code == msg.ExitNotImplemented || strings.Contains(r.stderr, "not implemented") {
-				t.Errorf("%s is built but reports not implemented: %s", c.CommandPath(), r.stderr)
-			}
-			return
-		}
-		if r.code != msg.ExitNotImplemented {
-			t.Errorf("%s: exit code = %d, want %d\nstderr: %s", c.CommandPath(), r.code, msg.ExitNotImplemented, r.stderr)
-		}
-		want := "✗ " + c.CommandPath() + " is not implemented in this build\n→ pentym --help\n"
-		if r.stderr != want || r.stdout != "" {
-			t.Errorf("%s:\nstdout = %q\nstderr = %q\nwant stderr %q", c.CommandPath(), r.stdout, r.stderr, want)
+		if r.code == msg.ExitNotImplemented || strings.Contains(r.stderr, "not implemented") {
+			t.Errorf("%s reports not implemented: %s", c.CommandPath(), r.stderr)
 		}
 	})
 }
@@ -243,9 +203,14 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
+// missingConfig is a config path that does not exist, for an error every
+// command gives the same way.
+func missingConfig(t *testing.T) string { return filepath.Join(t.TempDir(), "none.yaml") }
+
 func TestJSONError(t *testing.T) {
-	r := pentym(t, "--json", "agent", "install")
-	if r.code != msg.ExitNotImplemented {
+	cfg := missingConfig(t)
+	r := pentym(t, "--json", "--config", cfg, "list")
+	if r.code != msg.ExitConfig {
 		t.Fatalf("exit code = %d", r.code)
 	}
 	if r.stderr != "" {
@@ -257,8 +222,9 @@ func TestJSONError(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
 		t.Fatalf("stdout is not one JSON document: %v\n%s", err, r.stdout)
 	}
-	want := map[string]string{"message": "pentym agent install is not implemented in this build", "next": "pentym --help"}
-	if len(doc.Error) != len(want) || doc.Error["message"] != want["message"] || doc.Error["next"] != want["next"] {
+	want := map[string]string{"id": "PTM-1008", "message": "config file " + cfg + " not found",
+		"next": "create it, or point to the config with --config or PENTYM_CONFIG"}
+	if len(doc.Error) != len(want) || doc.Error["id"] != want["id"] || doc.Error["message"] != want["message"] || doc.Error["next"] != want["next"] {
 		t.Errorf("error document = %v, want %v", doc.Error, want)
 	}
 
@@ -271,19 +237,21 @@ func TestJSONError(t *testing.T) {
 }
 
 func TestOutputModes(t *testing.T) {
+	cfg := missingConfig(t)
+	fact, next := "config file "+cfg+" not found", "create it, or point to the config with --config or PENTYM_CONFIG"
 	// ASCII fallback.
-	r := pentym(t, "--ascii", "agent", "install")
-	if r.stderr != "FAIL pentym agent install is not implemented in this build\n-> pentym --help\n" {
+	r := pentym(t, "--ascii", "--config", cfg, "list")
+	if r.stderr != "FAIL "+fact+"\n-> "+next+"\n" {
 		t.Errorf("--ascii stderr = %q", r.stderr)
 	}
 	// Forced colour on a non-terminal.
-	r = pentym(t, "--color=always", "agent", "install")
-	if r.stderr != "\x1b[31m✗\x1b[0m pentym agent install is not implemented in this build\n→ \x1b[1mpentym --help\x1b[0m\n" {
+	r = pentym(t, "--color=always", "--config", cfg, "list")
+	if r.stderr != "\x1b[31m✗\x1b[0m "+fact+"\n→ \x1b[1m"+next+"\x1b[0m\n" {
 		t.Errorf("--color=always stderr = %q", r.stderr)
 	}
 	// Quiet still shows errors.
-	r = pentym(t, "-q", "agent", "install")
-	if !strings.HasPrefix(r.stderr, "✗ pentym agent install") {
+	r = pentym(t, "-q", "--config", cfg, "list")
+	if !strings.HasPrefix(r.stderr, "✗ "+fact) {
 		t.Errorf("-q hid the error: %q", r.stderr)
 	}
 }

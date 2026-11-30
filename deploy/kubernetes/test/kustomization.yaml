@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+#
+# The example manifests, made runnable in a kind cluster for the failover
+# test: the locally built image, a repository on the node, an in-cluster
+# Postgres, and test-only secrets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../
+  - postgres.yaml
+  - init-job.yaml
+patches:
+  - path: config-patch.yaml
+  - path: secret-patch.yaml
+  - path: deployment-patch.yaml

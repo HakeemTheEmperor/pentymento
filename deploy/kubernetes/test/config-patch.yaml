@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pentym-prod-pg
+data:
+  config.yaml: |
+    repository:
+      path: /repo
+      key: env:PENTYM_AGENT_KEY
+    targets:
+      prod-pg:
+        engine: postgres
+        host: postgres
+        port: 5432
+        database: app
+        sslmode: disable
+        credentials:
+          backup:
+            user: postgres
+            password: env:PGPASSWORD_BACKUP

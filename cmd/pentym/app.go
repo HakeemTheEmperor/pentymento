@@ -206,15 +206,3 @@ func describeArgs(names []string) string {
 	}
 	return fmt.Sprintf("%d arguments, %s", len(names), strings.Join(names, " "))
 }
-
-// notImplemented is the result of every command that is not built yet.
-func notImplemented(cmd *cobra.Command, _ []string) error {
-	return &msg.Error{
-		Code: msg.ExitNotImplemented,
-		Message: msg.Message{
-			Level: msg.LevelFailed,
-			Fact:  cmd.CommandPath() + " is not implemented in this build",
-			Next:  "pentym --help",
-		},
-	}
-}
