@@ -159,6 +159,10 @@ It first prints what it will delete: per target, the snapshots kept and forgotte
 - If a snapshot references a chunk the index does not list, garbage collection deletes nothing ([PTM-3007](../errors/PTM-3007.md)).
 - It is journaled as `prune`, with what it deleted and the bytes freed.
 
+## `pentym notify test`
+
+Sends a sample alert to one configured channel now, through the same code as real alerts, and says whether it arrived: `--channel <name>` (required) and `--severity info|warning|critical` (default `warning`). A heartbeat channel gets a ping. It exits with code 1 when delivery fails ([PTM-9001](../errors/PTM-9001.md)), with the cause; `--json` prints `{"channel", "severity", "delivered", "error"}`. The attempt is journaled when the repository unlocks without a prompt. See [Notifications](config.md#notifications) for channels and routes.
+
 ## `pentym pin <snapshot>`
 
 Pins a snapshot, by the full ID `pentym list` shows: prune keeps it whatever the retention rules say, until it is unpinned. `--reason` records why, such as `--reason "pre-migration"`; `pentym list` shows it. It unlocks the repository with any key slot and is journaled.

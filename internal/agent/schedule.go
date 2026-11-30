@@ -125,6 +125,7 @@ func (a *Agent) schedulerOptions(t Target, specs map[string]*scheduler.Spec, loc
 			}
 		},
 		LastBackup: func(ctx context.Context) (time.Time, error) { return LastBackup(ctx, a.o.Repo, t.ID) },
+		OnDeadMan:  a.onDeadMan(context.WithoutCancel(a.bgCtx), t),
 		Start:      a.o.Repo.Config().Created,
 	}
 }

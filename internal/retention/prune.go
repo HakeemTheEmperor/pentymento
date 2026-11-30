@@ -14,6 +14,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/lock"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
@@ -44,6 +45,8 @@ type Prune struct {
 	Telemetry  *telemetry.Telemetry
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// Notifier reports refusals and the summary; nil reports nothing.
+	Notifier *notify.Notifier
 }
 
 func (p *Prune) now() time.Time {
@@ -290,6 +293,7 @@ func (p *Prune) Run(ctx context.Context, pl *Plan) (res *Result, err error) {
 	ctx, job := p.Telemetry.StartJob(ctx, "prune", "", "prune")
 	res = &Result{Plan: pl, RunID: job.RunID}
 	op := r.BeginOperation(p.Identity, "prune", "", job.RunID, p.Credential)
+	defer func() { p.notify(ctx, res, err) }()
 	defer func() {
 		op.Note(res.Summary())
 		if jerr := op.Finish(context.WithoutCancel(ctx), repo.ResultOK, scrub(err)); err == nil {
@@ -315,6 +319,28 @@ func (p *Prune) Run(ctx context.Context, pl *Plan) (res *Result, err error) {
 		return err
 	})
 	return res, gcError(err)
+}
+
+// notify reports a prune (PRD 7.12): each target whose snapshots were all
+// kept because its backups keep failing, as a warning; the summary, as
+// info; and a heartbeat ping when it finished.
+func (p *Prune) notify(ctx context.Context, res *Result, err error) {
+	n := p.Notifier
+	if n == nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	for _, tp := range res.Refused() {
+		n.Raise(ctx, notify.Condition{Event: notify.EventPruneRefused, Target: tp.Name, Severity: notify.Warning, ID: IDBackupsFailing,
+			Fact:   fmt.Sprintf("the last %d backups failed, so prune keeps all %d snapshots", tp.FailedBackups, len(tp.Decisions)),
+			Impact: "older snapshots are kept until a backup succeeds again, so the repository grows",
+			Next:   "pentym backup " + tp.Name + ", and see why the last ones failed"})
+	}
+	if err != nil {
+		return
+	}
+	n.Raise(ctx, notify.Condition{Event: notify.EventPruneSummary, Severity: notify.Info, Fact: "pruned: " + res.Summary()})
+	n.Succeeded(ctx, "prune", "")
 }
 
 func withExclusive(ctx context.Context, m *lock.Locks, fn func() error) error {

@@ -58,6 +58,12 @@ Unknown keys are rejected with the file and line, so a misspelt key never passes
 | `retention.snapshots.keep_within` | Also keep every snapshot that ended within this long of the newest one, such as `30d`; off by default |
 | `retention.events` | How long destructive events are kept; default `90d`, and never less than the log they point to |
 | `retention.journal` | How long journal entries are kept before prune summarises them by month; default `365d` |
+| `notify.redact_object_names` | Hide table, database and collection names in alerts; default `false`. See [Notifications](#notifications) |
+| `notify.channels.<name>.type` | `slack` (incoming webhook), `webhook` (signed JSON) or `heartbeat` (a GET after each successful job) |
+| `notify.channels.<name>.url` | A [secret reference](#secrets) to the channel's URL; it must use https, except on the loopback interface |
+| `notify.channels.<name>.secret` | A [secret reference](#secrets) to the key `webhook` payloads are signed with; optional |
+| `notify.channels.<name>.jobs`, `.targets` | For a `heartbeat` channel: the jobs it pings for (`backup`, `verify`, `prune`, `check`; default `backup`) and the targets (default all) |
+| `notify.routes[].channels`, `.targets`, `.events`, `.min_severity` | Which alerts go to which channels; see [Notifications](#notifications) |
 | `catch_up.auto` | Let `pentym status` run catch-up itself for a target whose capture lease has expired; default `false`, when status prints the `pentym catch-up` command instead |
 
 A target name is lowercase letters, digits, `-` and `_`, starts with a letter or digit, and is at most 63 characters. Two names that differ only in `-` and `_` are not allowed, because environment overrides cannot tell them apart.
@@ -202,6 +208,57 @@ retention:
 - Always kept, whatever the counts: pinned snapshots (`pentym pin`), the target's newest snapshot, its newest verified one, and its **anchor**: the newest snapshot that ended before the PITR window starts. Log segments that end before the anchor's start are deleted, so point-in-time recovery always reaches back the whole window.
 - If a target's last 3 backups failed, none of its snapshots is deleted ([PTM-3006](../errors/PTM-3006.md)).
 - Prune also deletes checkpoints, heartbeats and schedule records older than the PITR window (keeping the newest of each), the pins and verify results of deleted snapshots, catalog snapshots older than the anchor (keeping the newest before it), and events older than both `events` and the anchor. Journal months older than `journal` are replaced by a monthly summary.
+
+## Notifications
+
+```yaml
+notify:
+  redact_object_names: false
+  channels:
+    team-slack:
+      type: slack
+      url: env:SLACK_WEBHOOK_URL
+    ops-hook:
+      type: webhook
+      url: env:OPS_HOOK_URL
+      secret: env:OPS_HOOK_SECRET
+    hc-backup:
+      type: heartbeat
+      url: env:HC_PING_URL
+      jobs: [backup]          # default
+      targets: [prod-pg]      # default: all
+  routes:
+    - channels: [team-slack]  # warning and above, everything
+    - channels: [ops-hook]
+      targets: [prod-pg]
+      events: [destructive_event, verify_failed]
+      min_severity: info
+```
+
+A route sends each alert that matches its `targets`, `events` and `min_severity` (`info`, `warning` or `critical`; default `warning`) to its channels; an alert matching several routes reaches each channel once. Without any route, every `slack` and `webhook` channel gets every alert of warning severity and above, so the info alerts are off by default. A `heartbeat` channel takes no alerts: pentym GETs its URL after each successful run of its jobs, so a monitor such as healthchecks.io, Uptime Kuma or Better Stack alerts when the pings stop.
+
+| Event | Severity | Raised by |
+| --- | --- | --- |
+| `destructive_event` | critical | The agent, when capture detects a DROP, TRUNCATE, dropDatabase or bulk delete; the alert names the `pentym restore … --before-event` command |
+| `verify_failed` | critical | `pentym verify` and scheduled verify ([PTM-7005](../errors/PTM-7005.md)) |
+| `capture_gap` | critical | The agent, when WAL or oplog entries were lost ([PTM-5001](../errors/PTM-5001.md)) |
+| `backup_overdue` | critical | The agent's scheduler and `pentym status`: the dead-man's switch ([PTM-8002](../errors/PTM-8002.md)) |
+| `check_failed` | critical | `pentym check` and scheduled check, when they find corruption |
+| `slot_retention`, `capture_lag` | warning or critical | The agent's monitoring, at the thresholds of PRD 9.1 |
+| `oplog_window` | warning or critical | The agent, when the MongoDB oplog window runs short |
+| `backup_failed` | warning | `pentym backup`, scheduled and forced backups |
+| `agent_failover` | warning | An agent that takes over a capture lease its holder stopped renewing |
+| `prune_refused` | warning | `pentym prune`, when a target's last backups failed ([PTM-3006](../errors/PTM-3006.md)) |
+| `one_key_slot` | warning | The agent at start and `pentym status`, when the repository has a single full key slot ([PTM-4006](../errors/PTM-4006.md)) |
+| `backup_succeeded`, `verify_passed`, `prune_summary` | info | The same commands, when they succeed |
+
+Every alert says what happened, the target, the time, why it matters and the next command to run, and carries metadata only, never row data.
+
+- **Anti-fatigue.** Capture lag, retained WAL and the oplog window must hold for 2 minutes before they alert, and stay clear for 5 minutes before a resolved message; a reading that comes back within those 5 minutes sends nothing new. A worse level alerts again at once. Other states (the dead-man's switch, a single key slot) alert and resolve at once. One-off events alert at once; repeats of the same event within an hour are grouped into one alert with a count. Each destructive event is its own alert.
+- **Delivery.** Alerts go through an outbox under `work_dir/notify`, shared by the agent and every command on the machine, and are delivered with retries (1 s, doubling up to 5 min, given up after 24 hours, [PTM-9001](../errors/PTM-9001.md)). A command spends at most 10 seconds delivering before it exits; what is left is delivered by the agent or the next command. Delivery never blocks or fails the work, and each attempt is journaled as `notify`.
+- **Webhook payload.** A `POST` of JSON with `"schema": "pentym.alert/v1"`, `id` (the same for retries of one message), `kind` (`alert`, `resolved` or `test`), `event`, `severity`, `target`, `message_id`, `fact`, `impact`, `next`, `time`, `since`, `repeats`, `host`, `text` (the alert as pentym prints it) and `pentym_version`. Fields are only added within a schema version.
+- **Signature.** With `secret` set, each request carries `X-Pentym-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">`. Recompute it with the secret, compare in constant time, and reject timestamps more than a few minutes old, so a captured request cannot be replayed.
+- **Privacy.** URLs and signing keys are secret references and never appear in alerts, logs or the journal; `redact_object_names: true` replaces table, database and collection names with `[redacted]`.
 
 ## Includes
 

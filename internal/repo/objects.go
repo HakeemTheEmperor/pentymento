@@ -220,12 +220,18 @@ type Event struct {
 // already recorded, the same type, object, transaction and position at
 // the same time, is not recorded again.
 func (r *Repository) PutEvent(ctx context.Context, e Event) (bool, error) {
-	h := blake3.Sum256([]byte(strings.Join([]string{e.Type, e.Object, e.Database, e.XID, e.LSN, e.OplogTS, e.Position}, "\x00")))
-	err := r.putMeta(ctx, eventKey(e.Target, e.Time, hex.EncodeToString(h[:8])), e, backend.PutOptions{IfNotExists: true})
+	err := r.putMeta(ctx, eventPrefix(e.Target)+EventID(e), e, backend.PutOptions{IfNotExists: true})
 	if errors.Is(err, backend.ErrExists) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// EventID is the ID an event is stored under: its time and a digest of
+// what it is, the same each time the event is detected.
+func EventID(e Event) string {
+	h := blake3.Sum256([]byte(strings.Join([]string{e.Type, e.Object, e.Database, e.XID, e.LSN, e.OplogTS, e.Position}, "\x00")))
+	return strings.TrimPrefix(eventKey(e.Target, e.Time, hex.EncodeToString(h[:8])), eventPrefix(e.Target))
 }
 
 // Events returns a target's events from since on, oldest first, with

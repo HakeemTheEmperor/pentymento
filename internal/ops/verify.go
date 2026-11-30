@@ -16,6 +16,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/instance"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
@@ -91,6 +92,8 @@ type Verify struct {
 	Rand *rand.Rand
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
+	// Notifier reports the outcome; nil reports nothing.
+	Notifier *notify.Notifier
 }
 
 // errVerifyFailed marks a run that found a problem, as opposed to one
@@ -115,6 +118,7 @@ func (o *Verify) Run(ctx context.Context) (res *repo.VerifyResult, err error) {
 	if slices.Contains(levels, LevelBoot) && o.Instances == nil {
 		return nil, errors.New("verify " + o.Preset + " starts side instances, but has no instance provider")
 	}
+	defer func() { notifyVerify(ctx, o.Notifier, o.Target.Name, res) }()
 	ctx, job := o.Telemetry.StartJob(ctx, "verify", o.Target.Name, "verify")
 	defer func() { job.End(scrubbed(err)) }()
 	tid, err := o.Repo.TargetID(o.Target.Name)

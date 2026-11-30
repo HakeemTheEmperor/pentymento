@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
@@ -133,6 +134,7 @@ func (a *Agent) recordGap(ctx context.Context, t Target, gap *engine.Gap, log *s
 	if err := a.o.Repo.PutGap(ctx, g); err != nil {
 		log.Error("could not record the gap", "error", err)
 	}
+	a.notifyGap(ctx, t, gap, g.Time)
 	op := a.o.Repo.BeginOperation(repo.CurrentIdentity(), captureJob, t.ID, "", t.Config.Credentials.CaptureCredential().Password)
 	_ = op.Finish(context.WithoutCancel(ctx), repo.ResultOK, errors.New("capture gap: "+gap.Reason))
 }
@@ -279,6 +281,7 @@ func (s *segmentSink) Event(ctx context.Context, e engine.Event) error {
 	}
 	if created {
 		s.a.o.Telemetry.Metrics.EventsDetected.WithLabelValues(e.Type).Inc()
+		s.a.notifyEvent(ctx, s.t, re)
 	}
 	return nil
 }
@@ -371,19 +374,56 @@ func (a *Agent) monitor(ctx context.Context, eng engine.Engine, et engine.Target
 		a.liveMu.Lock()
 		a.live[et.Name] = lc
 		a.liveMu.Unlock()
-		lagLevel = report(log, lagLevel, lagAlert(lag), "capture lag", "lag", lag.Round(time.Second).String())
+		lagText := lag.Round(time.Second).String()
+		if lvl := lagAlert(lag); lvl != lagLevel {
+			a.state(ctx, notify.EventCaptureLag, et.Name, lvl, "capture lags "+lagText+" behind the server",
+				"changes from the last "+lagText+" are not protected yet", "pentym status "+et.Name+" --live", "capture has caught up")
+		}
+		lagLevel = report(log, lagLevel, lagAlert(lag), "capture lag", "lag", lagText)
 		if h.Oplog {
 			m.MongoOplogWindow.WithLabelValues(et.Name).Set(h.Window.Seconds())
 			lvl, advice := windowAlert(h.Window, lag)
+			if lvl != windowLevel {
+				a.state(ctx, notify.EventOplogWindow, et.Name, lvl,
+					fmt.Sprintf("the oplog window is %s, and capture lags %s", h.Window.Round(time.Minute), lagText),
+					"if capture stops for longer than the window, oplog entries are lost and a gap is recorded", advice,
+					"the oplog window is back above the warning threshold")
+			}
 			windowLevel = report(log, windowLevel, lvl, "the oplog window",
-				"window", h.Window.Round(time.Second).String(), "lag", lag.Round(time.Second).String(), "advice", advice)
+				"window", h.Window.Round(time.Second).String(), "lag", lagText, "advice", advice)
 			continue
 		}
 		m.PGSlotRetainedWAL.WithLabelValues(et.Name).Set(float64(h.RetainedBytes))
 		lvl, advice := retainedAlert(h)
+		if lvl != retainedLevel {
+			fact := fmt.Sprintf("the replication slot retains %s of WAL", sizeText(h.RetainedBytes))
+			if h.RetainedLimit > 0 {
+				fact += fmt.Sprintf(" (max_slot_wal_keep_size %s)", sizeText(h.RetainedLimit))
+			}
+			if h.Lost {
+				fact = "the replication slot was invalidated"
+			}
+			a.state(ctx, notify.EventSlotRetention, et.Name, lvl, fact,
+				"retained WAL fills the server's disk, and a slot past its limit is invalidated, which leaves a gap", advice,
+				"the WAL the replication slot retains is back under the warning threshold")
+		}
 		retainedLevel = report(log, retainedLevel, lvl, "WAL retained by the replication slot",
 			"retained_bytes", h.RetainedBytes, "limit_bytes", h.RetainedLimit, "advice", advice)
 	}
+}
+
+// sizeText writes a size in binary units, such as 12.5 GiB.
+func sizeText(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
 // canary updates the target's canary every interval while capture runs,

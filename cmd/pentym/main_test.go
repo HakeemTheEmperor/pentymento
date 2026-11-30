@@ -147,6 +147,7 @@ var implemented = map[string]bool{
 	"pentym prune":              true,
 	"pentym pin":                true,
 	"pentym unpin":              true,
+	"pentym notify test":        true,
 }
 
 func TestStubsAreNotImplemented(t *testing.T) {

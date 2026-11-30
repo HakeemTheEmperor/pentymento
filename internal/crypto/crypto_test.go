@@ -647,7 +647,9 @@ func TestInsecureTestMode(t *testing.T) {
 // TestPrimitivesOnly checks that the whole module takes its cryptography
 // only from the approved libraries (PRD 8.2): golang.org/x/crypto,
 // filippo.io/age and github.com/zeebo/blake3, plus crypto/rand for
-// randomness.
+// randomness. The one exception is the webhook signature (PRD 7.12):
+// HMAC-SHA256 from the standard library, which every receiver can verify,
+// allowed in that file only.
 func TestPrimitivesOnly(t *testing.T) {
 	allowed := map[string]bool{
 		"crypto/rand":                          true,
@@ -655,6 +657,10 @@ func TestPrimitivesOnly(t *testing.T) {
 		"golang.org/x/crypto/argon2":           true,
 		"filippo.io/age":                       true,
 		"github.com/zeebo/blake3":              true,
+	}
+	allowedIn := map[string]string{
+		"crypto/hmac":   filepath.Join("..", "..", "internal", "notify", "channel.go"),
+		"crypto/sha256": filepath.Join("..", "..", "internal", "notify", "channel.go"),
 	}
 	checked := 0
 	err := filepath.WalkDir("../..", func(p string, d os.DirEntry, err error) error {
@@ -677,7 +683,7 @@ func TestPrimitivesOnly(t *testing.T) {
 			cryptoish := strings.HasPrefix(path, "crypto/") || strings.HasPrefix(path, "golang.org/x/crypto") ||
 				ageLike(path) || strings.Contains(path, "blake3") ||
 				strings.Contains(path, "chacha") || strings.Contains(path, "argon") || strings.Contains(path, "nacl")
-			if cryptoish && !allowed[path] {
+			if cryptoish && !allowed[path] && filepath.Clean(p) != allowedIn[path] {
 				t.Errorf("%s imports %s, which is not an approved cryptographic library", p, path)
 			}
 		}

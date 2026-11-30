@@ -51,6 +51,8 @@ type Config struct {
 	Retention Retention `yaml:"retention"`
 	// CatchUp configures catch-up.
 	CatchUp CatchUp `yaml:"catch_up"`
+	// Notify configures notifications.
+	Notify Notify `yaml:"notify"`
 }
 
 // Agent configures the long-running agent (SDD 9).
@@ -439,6 +441,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Retention.Snapshots.validate(); err != nil {
+		return err
+	}
+	if err := c.Notify.validate(c.Targets); err != nil {
 		return err
 	}
 	seenProvider := map[string]bool{}

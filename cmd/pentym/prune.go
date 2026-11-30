@@ -130,6 +130,7 @@ func (a *app) runPrune(ctx context.Context, f *pruneFlags) error {
 		return err
 	}
 	p := a.pruner(cfg, r, a.tel)
+	defer p.Notifier.Flush(ctx, notifyFlush)
 	pl, err := p.Plan(ctx)
 	if err != nil {
 		return err
@@ -187,7 +188,7 @@ func (a *app) runPrune(ctx context.Context, f *pruneFlags) error {
 // pruner builds a prune for the configured repository.
 func (a *app) pruner(cfg *config.Config, r *repo.Repository, tel *telemetry.Telemetry) *retention.Prune {
 	return &retention.Prune{Repo: r, Config: cfg, Identity: repo.CurrentIdentity(), Credential: cfg.Repository.Key,
-		Telemetry: tel, Now: a.clock}
+		Telemetry: tel, Now: a.clock, Notifier: a.notifier(cfg, r, tel)}
 }
 
 func refusedMessage(tp retention.TargetPlan) msg.Message {

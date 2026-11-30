@@ -83,6 +83,10 @@ type Lease struct {
 	obsState string
 	obsSince time.Time
 
+	// taking is the holder whose expired lease this agent is taking over;
+	// tookFrom is set once it won, until TakenOver reads it.
+	taking, tookFrom *Holder
+
 	// Fallback claim in progress.
 	claimKey   string
 	claimGen   uint64
@@ -182,6 +186,7 @@ func (l *Lease) record(state string) Record {
 // watch observes the newest record and takes over when it is released or
 // has stayed unchanged for Length.
 func (l *Lease) watch(ctx context.Context, now time.Time) error {
+	l.taking = nil // set again below when this tick takes an expired lease
 	gen, key, err := l.newest(ctx)
 	if err != nil {
 		return err
@@ -208,9 +213,23 @@ func (l *Lease) watch(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	if now.Sub(l.obsSince) >= l.timings.Length {
+		h := rec.Holder
+		l.taking = &h
 		return l.acquire(ctx, now, gen+1)
 	}
 	return nil
+}
+
+// TakenOver reports, once after this agent won the lease, the holder whose
+// expired lease it took over: an agent failover. A lease that was released
+// or never held reports nothing.
+func (l *Lease) TakenOver() (Holder, bool) {
+	if l.tookFrom == nil {
+		return Holder{}, false
+	}
+	h := *l.tookFrom
+	l.tookFrom = nil
+	return h, true
 }
 
 // acquire tries to create generation gen.
@@ -222,6 +241,7 @@ func (l *Lease) acquire(ctx context.Context, now time.Time, gen uint64) error {
 	err := putRecord(ctx, l.be, leaseKey(l.target, gen), l.record(StateHeld), true)
 	if errors.Is(err, backend.ErrExists) {
 		l.obsKey, l.obsSince = "", time.Time{} // another candidate won
+		l.taking = nil
 		return nil
 	}
 	if err != nil {
@@ -232,6 +252,7 @@ func (l *Lease) acquire(ctx context.Context, now time.Time, gen uint64) error {
 }
 
 func (l *Lease) won(now time.Time) {
+	l.tookFrom, l.taking = l.taking, nil
 	l.held = true
 	l.lastRenewOK, l.lastRenew = now, now
 	l.obsKey, l.obsSince = "", time.Time{}

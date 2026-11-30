@@ -18,6 +18,7 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/control"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/scheduler"
@@ -163,6 +164,9 @@ func (a *app) runStatus(ctx context.Context, live bool, slot string) error {
 	if err != nil {
 		return err
 	}
+	n := a.notifier(cfg, r, a.tel)
+	defer n.Flush(ctx, notifyFlush)
+	a.notifyStatus(ctx, n, st)
 	rep := statusReport{Time: st.Time.UTC(), FullKeySlots: st.FullSlots}
 	catchUps := map[string]*catchUpReport{}
 	if cfg.CatchUp.Auto {
@@ -513,4 +517,37 @@ func (a *app) printLive(rep statusReport, live *agent.Status) error {
 	}
 	_, _ = fmt.Fprintf(a.printer.Stdout, "\nagent %s on %s · upload queue %d\n", live.AgentID, live.Host, *rep.UploadQueue)
 	return nil
+}
+
+// notifyStatus applies, for notifications, the checks status makes from
+// the repository alone (PRD 7.12): the dead-man's switch of each target
+// with a backup schedule, which also covers backups run from cron, and a
+// repository with a single full key slot. Each is raised while it holds
+// and cleared once it does not.
+func (a *app) notifyStatus(ctx context.Context, n *notify.Notifier, st *ops.Status) {
+	if n == nil {
+		return
+	}
+	for _, ts := range st.Targets {
+		d := ts.DeadMan
+		switch {
+		case d == nil:
+		case d.Overdue:
+			n.Raise(ctx, notify.Condition{Event: notify.EventBackupOverdue, Target: ts.Name, Severity: notify.Critical, State: true,
+				ID:     scheduler.IDBackupOverdue,
+				Fact:   fmt.Sprintf("no successful backup since %s; the schedule (%s) allows %s", a.printer.Time(d.Since), ts.BackupSchedule, cliout.Duration(d.After)),
+				Impact: "scheduled backups are not succeeding, so restores start from an ever older snapshot",
+				Next:   "pentym backup " + ts.Name + " takes one now; the agent's log says why the scheduled ones did not run"})
+		default:
+			n.Clear(ctx, notify.EventBackupOverdue, ts.Name, "", "a backup succeeded again")
+		}
+	}
+	if st.FullSlots < 2 {
+		n.Raise(ctx, notify.Condition{Event: notify.EventOneKeySlot, Severity: notify.Warning, State: true, ID: idOneFullSlot,
+			Fact:   fmt.Sprintf("the repository has only %d full key slot", st.FullSlots),
+			Impact: "losing its passphrase or identity would make every backup unreadable",
+			Next:   "pentym key add, or pentym key export --paper"})
+	} else {
+		n.Clear(ctx, notify.EventOneKeySlot, "", "", "the repository has more than one full key slot again")
+	}
 }

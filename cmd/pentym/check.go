@@ -11,6 +11,7 @@ import (
 
 	"github.com/HakeemTheEmperor/pentymento/internal/cliout"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/ops"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
@@ -104,7 +105,9 @@ func (a *app) runCheck(cmd *cobra.Command, f *checkFlags, target string) error {
 		}
 	}
 
-	rep, integrity, err := checkJournaled(ctx, r, target, tid, repo.CheckOptions{Target: tid, Sample: f.sample / 100, Full: f.full}, cfg.Repository.Key)
+	n := a.notifier(cfg, r, a.tel)
+	defer n.Flush(ctx, notifyFlush)
+	rep, integrity, err := checkJournaled(ctx, r, n, target, tid, repo.CheckOptions{Target: tid, Sample: f.sample / 100, Full: f.full}, cfg.Repository.Key)
 	if err != nil {
 		return err
 	}
@@ -143,7 +146,8 @@ func plural(n int, one, many string) string {
 // ID tid), under a shared lock, and journals it. integrity reports the
 // problems found; err is what kept the check from running, or a failure to
 // journal a clean check.
-func checkJournaled(ctx context.Context, r *repo.Repository, target, tid string, o repo.CheckOptions, cred secrets.Ref) (rep *repo.CheckReport, integrity, err error) {
+func checkJournaled(ctx context.Context, r *repo.Repository, n *notify.Notifier, target, tid string, o repo.CheckOptions, cred secrets.Ref) (rep *repo.CheckReport, integrity, err error) {
+	defer func() { notifyCheck(ctx, n, target, rep, integrity, err) }()
 	op := beginTargetOp(r, "check", tid, cred)
 	err = ops.WithLock(ctx, r, false, func() error {
 		var err error
@@ -162,6 +166,27 @@ func checkJournaled(ctx context.Context, r *repo.Repository, target, tid string,
 		return rep, nil, jerr
 	}
 	return rep, integrity, err
+}
+
+// notifyCheck reports a check (PRD 7.12): corruption is critical; a clean
+// check pings heartbeat channels.
+func notifyCheck(ctx context.Context, n *notify.Notifier, target string, rep *repo.CheckReport, integrity, err error) {
+	if n == nil || err != nil {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	if integrity == nil {
+		n.Succeeded(ctx, "check", target)
+		return
+	}
+	var id msg.ID
+	if len(rep.Problems) > 0 {
+		id = problemIDs[rep.Problems[0].Kind]
+	}
+	n.Raise(ctx, notify.Condition{Event: notify.EventCheckFailed, Target: target, Severity: notify.Critical, ID: id,
+		Fact:   fmt.Sprintf("check found %d %s in the repository", rep.Errors(), plural(rep.Errors(), "problem", "problems")),
+		Impact: "backups that use these objects may not restore",
+		Next:   "pentym check -v to see each problem; pentym repo rebuild-index rebuilds an unreadable index"})
 }
 
 func firstErr(errs ...error) error {

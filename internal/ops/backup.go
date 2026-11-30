@@ -11,6 +11,7 @@ import (
 
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/notify"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/telemetry"
@@ -33,6 +34,8 @@ type Backup struct {
 	// progress.
 	OnBytes func(n int64)
 	Write   repo.WriteOptions
+	// Notifier reports the outcome; nil reports nothing.
+	Notifier *notify.Notifier
 }
 
 // BackupResult describes a committed snapshot.
@@ -56,6 +59,7 @@ type BackupResult struct {
 //     which prune removes;
 //  5. journal the outcome and record metrics.
 func (b *Backup) Run(ctx context.Context) (res *BackupResult, err error) {
+	defer func() { notifyBackup(ctx, b.Notifier, b.Target.Name, res, err) }()
 	ctx, job := b.Telemetry.StartJob(ctx, "backup", b.Target.Name, "backup")
 	res = &BackupResult{RunID: job.RunID}
 	start := time.Now()
