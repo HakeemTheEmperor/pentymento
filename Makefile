@@ -18,7 +18,9 @@ ALLOWED_LICENSES ?= Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC,MPL-2.0
 # in ALLOWED_LICENSES. Each needs the maintainer's approval:
 #   github.com/zeebo/blake3  CC0-1.0 (public-domain dedication, no patent
 #                            grant); named by PRD 8.2 as the BLAKE3 library.
-LICENSE_EXCEPTIONS ?= github.com/zeebo/blake3
+#   github.com/kardianos/service  Zlib (permissive, compatible with Apache
+#                            2.0); named by PRD 7.14 for the service install.
+LICENSE_EXCEPTIONS ?= github.com/zeebo/blake3 github.com/kardianos/service
 
 # Build tags that every static check covers, so integration-only code is
 # checked too.

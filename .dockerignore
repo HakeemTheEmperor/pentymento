@@ -1,0 +1,8 @@
+# Only what the image build needs: go.mod, go.sum, cmd and internal.
+*
+!go.mod
+!go.sum
+!cmd/
+!internal/
+**/*_test.go
+**/testdata/

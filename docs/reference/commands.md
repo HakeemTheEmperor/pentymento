@@ -282,7 +282,7 @@ To restore a Postgres dump by hand, unpack it, then restore the archives as you 
 
 ## `pentym agent`
 
-Runs the agent in the foreground until it is stopped with Ctrl-C or `SIGTERM` (SDD 9). `pentym agent install` and the other service commands are not built yet.
+Runs the agent in the foreground until it is stopped with Ctrl-C or `SIGTERM` (SDD 9), or, when the Windows service manager started it, until the service is stopped. To run it as a service, see [`pentym agent install`](#pentym-agent-install).
 
 On start it:
 
@@ -456,6 +456,25 @@ $ pentym catch-up prod-pg
 - **Gaps.** If the log since the checkpoint is gone (the slot was dropped or invalidated by `max_slot_wal_keep_size`, or the oplog rolled over), it records the gap in the repository and the journal, stores what the server still has, reports the gap and exits with code 8 ([PTM-5001](../errors/PTM-5001.md)). Unlike the agent it does not take a base backup itself; run `pentym backup <target>` so recovery starts again after the gap.
 - A target with no log to capture (a standalone MongoDB server) exits with code 10.
 - `--json` prints the report: the checkpoint before and after, the server position drained to, the segments and bytes stored, the lease generation and wait, and the gap, if any.
+
+## `pentym agent install`
+
+Registers `pentym agent` with the system's service manager (PRD 7.14, SDD 9.7). It reads the config file that `--config`, `PENTYM_CONFIG` or the platform's default names, records that path in the service, and needs root (`sudo`) or, on Windows, an elevated administrator. It does not start the agent: `pentym agent start` does.
+
+| Platform | Service | Runs as | Config | work_dir and logs |
+| --- | --- | --- | --- | --- |
+| Linux | systemd unit `/etc/systemd/system/pentym.service`: `Restart=on-failure`, `TimeoutStopSec=45` | `pentym`, created as a system user when missing | `/etc/pentym/config.yaml`, made readable by `pentym` only | `/var/cache/pentym/work`; logs to the journal (`journalctl -u pentym`) |
+| macOS | launchd daemon `/Library/LaunchDaemons/pentym.plist`: `KeepAlive`, `ExitTimeOut` 45 | `_pentym`, created as a hidden system user (ID 300-499) when missing | `/usr/local/etc/pentym/config.yaml`, made readable by `_pentym` only | under `/usr/local/var/pentym`; logs to `/usr/local/var/log/pentym/agent.log` |
+| Windows | service `pentym`, started automatically, restarted on failure | the virtual account `NT SERVICE\pentym` | `%ProgramData%\pentym\config.yaml`; the account gets read access to the directory | the account's local application data; warnings and errors in the Event Log |
+
+- On Linux, systemd also creates `/run/pentym` for the service: set `agent.socket: /run/pentym/agent.sock`, so `pentym status --live` and `backup --now` from other users find the agent (install reminds you).
+- The service user needs the config, its secret files and the local repository directory, if any: give it access to them. Scheduled `verify` starts side instances, so it also needs Docker access or local server binaries.
+- `--print` prints the service files instead of installing them (on Windows, a PowerShell script doing the same), for configuration management; it needs no privileges. `--json` prints what install did, or with `--print` the files.
+- Upgrades: stop, replace the binary, start. A binary moved to another path needs `pentym agent install` again.
+
+## `pentym agent uninstall`, `start`, `stop`
+
+`uninstall` stops the service and removes it; the service user, the config and the agent's data are left in place, and the repository is not touched. `start` and `stop` start and stop the installed service; on stop the agent finishes its graceful shutdown within 30 seconds, and the service manager waits 45. All three need root or an administrator.
 
 ## `pentym agent reload`
 

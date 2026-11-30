@@ -1,0 +1,109 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+#
+# One Deployment per target (PRD 7.14): two replicas compete for the
+# target's capture lease in the repository; one captures, the other stands
+# by and takes over when the holder stops (at once after a graceful stop,
+# within about 2 minutes after a crash).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pentym-prod-pg
+  labels:
+    app.kubernetes.io/name: pentym
+    app.kubernetes.io/instance: prod-pg
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # Replace one replica at a time; never run a third agent alongside.
+      maxSurge: 0
+      maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pentym
+      app.kubernetes.io/instance: prod-pg
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pentym
+        app.kubernetes.io/instance: prod-pg
+    spec:
+      # The agent finishes a graceful stop within 30 s; Kubernetes' default
+      # of 30 s would cut its final upload short.
+      terminationGracePeriodSeconds: 45
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: pentym
+                    app.kubernetes.io/instance: prod-pg
+      containers:
+        - name: pentym
+          image: ghcr.io/hakeemtheemperor/pentym:latest
+          args: ["agent"]
+          envFrom:
+            - secretRef:
+                name: pentym-prod-pg
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            # The health port serves only /health, /ready and /metrics, on
+            # the pod IP; no control action is reachable over the network.
+            - name: PENTYM_AGENT__HEALTH_LISTEN
+              value: "$(POD_IP):9187"
+          ports:
+            - name: health
+              containerPort: 9187
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: health
+            periodSeconds: 30
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: health
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pentym
+              readOnly: true
+            - name: cache
+              mountPath: /var/cache
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: config
+          configMap:
+            name: pentym-prod-pg
+        - name: cache
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}

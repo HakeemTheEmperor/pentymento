@@ -92,17 +92,6 @@ func example(pairs ...string) string {
 	return b.String()
 }
 
-// stub returns a command that is not built yet.
-func stub(use, short string, posArgs cobra.PositionalArgs, ex ...string) *cobra.Command {
-	return &cobra.Command{
-		Use:     use,
-		Short:   short,
-		Example: example(ex...),
-		Args:    posArgs,
-		RunE:    notImplemented,
-	}
-}
-
 // group returns a parent command that only holds subcommands.
 func group(use, short string, ex ...string) *cobra.Command {
 	return &cobra.Command{

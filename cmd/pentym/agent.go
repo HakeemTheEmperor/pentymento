@@ -51,17 +51,10 @@ func (a *app) agentCommand() *cobra.Command {
 			"Run the agent in the foreground", "pentym agent",
 			"Install and start the agent as a service", "pentym agent install"),
 		Args: args(),
-		RunE: func(cmd *cobra.Command, _ []string) error { return a.runAgent(cmd.Context()) },
+		RunE: func(cmd *cobra.Command, _ []string) error { return a.runAgentService(cmd.Context()) },
 	}
-	install := stub("install", "Install the agent as an operating-system service", args(),
-		"Install the agent service", "pentym agent install",
-		"Print the service files instead of installing", "pentym agent install --print")
-	install.Flags().Bool("print", false, "print the service files instead of installing them")
+	c.AddCommand(a.serviceCommands()...)
 	c.AddCommand(
-		install,
-		stub("uninstall", "Remove the agent service", args(), "Remove the agent service", "pentym agent uninstall"),
-		stub("start", "Start the agent service", args(), "Start the agent service", "pentym agent start"),
-		stub("stop", "Stop the agent service", args(), "Stop the agent service", "pentym agent stop"),
 		a.agentReloadCommand(),
 	)
 	return c

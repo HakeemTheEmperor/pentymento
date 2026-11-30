@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+#
+# Creates the test repository on the node's /tmp/pentym-repo, shared by both
+# replicas (kind runs a single node).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pentym-init
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      initContainers:
+        - name: own-repo
+          image: busybox:1.36
+          command: ["sh", "-c", "chown 65532:65532 /repo && chmod 0700 /repo"]
+          securityContext:
+            runAsUser: 0
+          volumeMounts:
+            - name: repo
+              mountPath: /repo
+      containers:
+        - name: init
+          image: pentym:ci
+          imagePullPolicy: Never
+          args: ["init", "--key", "env:K1", "--key", "env:K2", "--agent-key", "env:PENTYM_AGENT_KEY"]
+          envFrom:
+            - secretRef:
+                name: pentym-prod-pg
+          securityContext:
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+          volumeMounts:
+            - name: config
+              mountPath: /etc/pentym
+              readOnly: true
+            - name: repo
+              mountPath: /repo
+            - name: cache
+              mountPath: /var/cache
+      volumes:
+        - name: config
+          configMap:
+            name: pentym-prod-pg
+        - name: repo
+          hostPath:
+            path: /tmp/pentym-repo
+            type: DirectoryOrCreate
+        - name: cache
+          emptyDir: {}

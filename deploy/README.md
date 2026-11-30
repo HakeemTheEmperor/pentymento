@@ -1,5 +1,27 @@
 # Deployment files
 
+## Container image
+
+[`docker/Dockerfile`](docker/Dockerfile) builds the pentym image for amd64 and arm64: the agent, running as the non-root user 65532, with the PostgreSQL 18 client tools (for servers 16 to 18) and the MongoDB Database Tools. Build it from the repository root:
+
+```sh
+docker buildx build -f deploy/docker/Dockerfile --platform linux/amd64,linux/arm64 --build-arg VERSION=1.0.0 -t pentym:1.0.0 .
+```
+
+It reads its config from `/etc/pentym/config.yaml`, keeps `work_dir` under `/var/cache` (mount a writable volume there) and runs `pentym agent` unless given another command. Restores and verify start side instances, which this image cannot: run them on a host with Docker or the server binaries.
+
+## Kubernetes
+
+[`kubernetes/`](kubernetes) holds an example for one target, applied with `kubectl apply -k deploy/kubernetes` once edited:
+
+| File | What |
+| --- | --- |
+| `configmap.yaml` | The agent's config: secrets only as `env:` references |
+| `secret.yaml` | An example of the Secret holding them; create the real one from your secret store |
+| `deployment.yaml` | Two replicas competing for the target's capture lease, `terminationGracePeriodSeconds: 45`, non-root with a read-only root filesystem, and probes on the health port, bound to the pod IP |
+
+Make one Deployment, ConfigMap and Secret per target. When the replica holding the lease stops, the other takes over: at once after a graceful stop, within about 2 minutes and 15 seconds after a crash. [`kubernetes/test/`](kubernetes/test) runs the same manifests in a kind cluster and kills the holder, in the release pipeline.
+
 ## Monitoring
 
 | File | What |
