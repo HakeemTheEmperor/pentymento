@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
 )
@@ -263,4 +265,28 @@ func TestInterrupted(t *testing.T) {
 	if code != msg.ExitInterrupted || m.Fact != "interrupted" {
 		t.Errorf("describe(canceled) = %d, %+v", code, m)
 	}
+}
+
+// TestEveryCommandDocumented (Build Order C33): the command reference
+// covers every command and every global flag.
+func TestEveryCommandDocumented(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "reference", "commands.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	root := newApp(nil, &bytes.Buffer{}, &bytes.Buffer{}, nil).rootCommand()
+	walk(root, func(c *cobra.Command) {
+		// A subcommand may be listed with its parent: `pentym key` `add`.
+		parent := c.Parent().CommandPath()
+		withParent := parent != "pentym" && strings.Contains(doc, "`"+parent+"`") && strings.Contains(doc, "`"+c.Name()+"`")
+		if !strings.Contains(doc, "`"+c.CommandPath()) && !withParent {
+			t.Errorf("%s is not in docs/reference/commands.md", c.CommandPath())
+		}
+	})
+	root.PersistentFlags().VisitAll(func(f *pflag.Flag) {
+		if !strings.Contains(doc, "`--"+f.Name) {
+			t.Errorf("global flag --%s is not in docs/reference/commands.md", f.Name)
+		}
+	})
 }

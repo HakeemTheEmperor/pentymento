@@ -276,3 +276,10 @@ The lease for a target's generation `g` is `locks/lease-<target-id>/<g>`, `g` wr
 
 Without conditional create, candidates write `locks/lease-<target-id>/<g>-claim-<id>`, wait 10 seconds, and the lowest claim wins and writes the generation record; such a lease is reported as best-effort.
 
+
+## Limitations
+
+- Format 1 is the only format so far. A newer pentym never upgrades a repository by itself; `pentym repo upgrade` does, and older pentym versions then refuse it.
+- Packs are never compacted in v1: a pack still partly used by a kept snapshot is kept whole, so a repository can hold some unused chunks until every snapshot using its pack is pruned.
+- Without conditional create in the storage, locks and leases use the claim protocol above, which is best-effort under unlucky timing.
+- Object names, sizes and counts are visible to whoever can list the storage; see [What is not hidden](crypto.md#what-is-not-hidden).

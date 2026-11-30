@@ -93,6 +93,16 @@ IDs are permanent. Never remove, renumber or rename an entry; mark an unused one
 make messages
 ```
 
+## Documentation
+
+The docs follow the Brand Guidelines' section 12: tutorials, how-to guides, reference and explanation, written in the second person with copyable commands (no `$` prompt), and every feature page ends with a **Limitations** section. Use the terms in [docs/reference/glossary.md](docs/reference/glossary.md); `make lint` runs `docscheck`, which fails on a broken relative link or `#anchor` in any Markdown file, and on the glossary's unambiguous "don't call it" terms and the brand's banned words in the docs and the CLI's messages. When a phrase is right anyway, such as a quote, mark the line with `<!-- docscheck:allow -->` (Markdown, on the line before) or `// docscheck:allow` (Go, on the same line). External links are checked nightly.
+
+When you add a command, document it in [docs/reference/commands.md](docs/reference/commands.md); a test fails otherwise. A default goes in [docs/reference/defaults.md](docs/reference/defaults.md).
+
+Diagrams are Mermaid, kept in `docs/diagrams/` and shown as they are in a page; `docscheck` checks the two match.
+
+The brand kit in `docs/brand/` has SVG masters and exports made from them, never edited by hand: change `docs/brand/tools/masters.py`, regenerate the masters as `docs/brand/README.md` says, then run `make brand`. `make lint` fails when an export no longer matches its master.
+
 ## Secrets
 
 Secrets live in the config only as references and are resolved with `internal/secrets` at the moment of use. Hold resolved values in a `secrets.Secret`, which prints `[redacted]` everywhere, pass driver errors through `secrets.ScrubError` before showing or logging them, and never put a secret in a command-line argument. The secret-leak tests (`make leaktest`) feed known fake secrets through pentym and scan every output; when you add a command or an output path, add it to a `TestSecretLeak…` test with the helpers in `internal/devtools/leaktest`.
@@ -114,7 +124,8 @@ make lint
 | `make test` | Unit tests, with the race detector where cgo is available |
 | `make test-integration` | Unit tests plus database integration tests (needs Docker) |
 | `make bench` | Microbenchmarks |
-| `make lint` | `go vet`, `golangci-lint`, `staticcheck` and the licence-header check |
+| `make lint` | `go vet`, `golangci-lint`, `staticcheck`, the licence-header check, the documentation check (links, anchors, glossary) and the brand exports |
+| `make brand` | Export the brand kit's PNG and ICO files from its SVG masters |
 | `make leaktest` | Secret-leak tests: known fake secrets must never appear in any output |
 | `make commits` | Commit-message and DCO check over `RANGE` |
 | `make messages` | Message-ID registry check against `BASE` |
@@ -136,7 +147,7 @@ PENTYM_TEST_POSTGRES=17 PENTYM_TEST_MONGODB=8.0 make test-integration
 | Pipeline | Runs | When |
 | --- | --- | --- |
 | `pr` | Lint, unit tests with `-race` on Linux, macOS and Windows, commits and DCO, secret leak, message IDs, licences, `govulncheck`, `gosec`, integration on Postgres 17 and MongoDB 8.0, benchmarks | Every pull request to `main` |
-| `nightly` | Integration on every supported Postgres and MongoDB version | Daily at 02:00 UTC, or by hand |
+| `nightly` | Integration on every supported Postgres and MongoDB version, and external links in the docs | Daily at 02:00 UTC, or by hand |
 | `release` | Release gates | Pushing a `v*` tag |
 
 ### Windows

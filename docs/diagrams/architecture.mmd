@@ -1,0 +1,15 @@
+flowchart LR
+    subgraph host["Database host, or a host that reaches it"]
+        db[("Production database")]
+        agent["pentym agent<br/>capture, events, schedules"]
+    end
+    subgraph anywhere["Any machine with a full key slot"]
+        cli["pentym restore / verify"]
+        side[("Side instance")]
+    end
+    repo[["Repository<br/>local directory or bucket"]]
+    db -- "WAL or oplog,<br/>base backups" --> agent
+    agent -- "write-only:<br/>encrypted packs, log segments,<br/>events, heartbeats" --> repo
+    repo -- "snapshots and log" --> cli
+    cli --> side
+    side -- "extract the lost<br/>tables or collections" --> db
