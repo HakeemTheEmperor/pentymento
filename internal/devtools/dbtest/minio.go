@@ -8,6 +8,7 @@ package dbtest
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -55,8 +56,19 @@ func StartMinIO(t testing.TB) *MinIO {
 		Region: "us-east-1", BaseEndpoint: aws.String(m.Endpoint), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider(m.AccessKey, m.SecretKey, ""),
 	})
-	if _, err := client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(m.Bucket)}); err != nil {
-		t.Fatalf("create the bucket: %v", err)
+	// The container is reported ready once MinIO listens, which can be
+	// before it has initialized: until then it answers 503
+	// XMinioServerNotInitialized, so creating the bucket is retried.
+	var last error
+	for ctx.Err() == nil {
+		if _, last = client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(m.Bucket)}); last == nil {
+			return m
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
-	return m
+	t.Fatalf("create the bucket: %v", last)
+	return nil
 }
