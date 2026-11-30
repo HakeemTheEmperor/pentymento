@@ -6,7 +6,10 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -24,6 +27,9 @@ const idCondCreate msg.ID = "PTM-3005"
 
 type initFlags struct {
 	printSQL, printMongo bool
+	database, schema     string
+	setup, dataLoss      string
+	allowFrom            string
 	insecure             bool
 	keys                 []string
 	ageRecipients        []string
@@ -37,19 +43,31 @@ func (a *app) initCommand() *cobra.Command {
 		Use:   "init",
 		Short: "Create an encrypted repository",
 		Long: "Create an encrypted repository at repository.path, with at least two full key slots (or one and a paper recovery code) and an agent slot.\n\n" +
-			"In a terminal, init asks for the passphrases. Elsewhere, give them as secret references with --key and --agent-key; a passphrase is never written on the command line.",
+			"In a terminal, init asks for the passphrases. Elsewhere, give them as secret references with --key and --agent-key; a passphrase is never written on the command line.\n\n" +
+			"When there is no config yet, init in a terminal asks where pentym runs, where backups go, which database and how much data may be lost, " +
+			"and writes a config for that setup: on the database host, the Unix socket with peer authentication and base backups capped at 50MB/s; " +
+			"on another host, TLS with the server's certificate verified. It never replaces an existing config.\n\n" +
+			"Then it recommends a mode (the agent for losing seconds to minutes, a daily cron backup for up to a day), estimates the storage needed, " +
+			"and prints the access rules and next steps. --print-sql and --print-mongo print the minimal roles.",
 		Example: example(
 			"Create a repository, answering the questions", "pentym init",
 			"Create one without a terminal: two passphrase slots and an agent slot", "pentym init --key env:PENTYM_KEY --key file:/root/second-key --agent-key env:PENTYM_AGENT_KEY",
 			"Use one passphrase slot and a paper recovery code", "pentym init --key env:PENTYM_KEY --paper --agent-key env:PENTYM_AGENT_KEY",
-			"Print the minimal Postgres roles", "pentym init --print-sql",
-			"Print the minimal MongoDB roles", "pentym init --print-mongo"),
+			"Print the minimal Postgres roles, restoring into database app", "pentym init --print-sql --database app > pentym-roles.sql",
+			"Print them for a backup host at 10.0.0.5, with the pg_hba.conf lines", "pentym init --print-sql --setup separate-host --allow-from 10.0.0.5",
+			"Print the minimal MongoDB users", "pentym init --print-mongo",
+			"Create a repository and advise for a separate backup host, losing at most a day", "pentym init --setup separate-host --data-loss day"),
 		Args: args(),
 		RunE: func(cmd *cobra.Command, _ []string) error { return a.runInit(cmd, f) },
 	}
 	fl := c.Flags()
 	fl.BoolVar(&f.printSQL, "print-sql", false, "print the SQL that creates the minimal Postgres roles")
 	fl.BoolVar(&f.printMongo, "print-mongo", false, "print the commands that create the minimal MongoDB roles")
+	fl.StringVar(&f.database, "database", "", "with --print-sql, the `database` restores load tables into (default postgres)")
+	fl.StringVar(&f.schema, "schema", "", "with --print-sql, the `schema` restores load tables into (default public)")
+	fl.StringVar(&f.setup, "setup", "", "where pentym runs: same-host, separate-host or kubernetes; init advises for it")
+	fl.StringVar(&f.dataLoss, "data-loss", "", "how much recent data may be lost: minutes (the agent) or day (a daily cron backup)")
+	fl.StringVar(&f.allowFrom, "allow-from", "", "the `address` or network pentym connects from, for the access rules of a separate host")
 	fl.BoolVar(&f.insecure, "insecure-test-mode", false, "create an unencrypted repository for local development; refused for anything but a local path")
 	fl.StringArrayVar(&f.keys, "key", nil, "add a full passphrase slot whose passphrase is at this secret `reference`, such as env:NAME (repeatable)")
 	fl.StringArrayVar(&f.ageRecipients, "age-recipient", nil, "add a full slot unlocked by the age identity of this `recipient` (age1…) (repeatable)")
@@ -67,22 +85,47 @@ type initResult struct {
 	Slots             []slotInfo `json:"slots"`
 	// PaperCode is shown once and stored nowhere.
 	PaperCode string `json:"paper_code,omitempty"`
+	// Config is the config file init wrote, if it wrote one.
+	Config string `json:"config_written,omitempty"`
+	// Setup is the advice for the deployment setup, when known.
+	Setup *setupAdvice `json:"setup,omitempty"`
 }
 
 func (a *app) runInit(cmd *cobra.Command, f *initFlags) error {
 	ctx := cmd.Context()
+	if err := checkSetupFlags(cmd, f); err != nil {
+		return err
+	}
 	switch {
+	case f.printSQL && f.printMongo:
+		return newUsageError(cmd, "give --print-sql or --print-mongo, not both")
 	case f.printSQL || f.printMongo:
-		return &msg.Error{Code: msg.ExitNotImplemented, Message: msg.Message{
-			Level: msg.LevelFailed, Fact: "--print-sql and --print-mongo are not implemented in this build", Next: "pentym --help",
-		}}
+		return a.printRoles(cmd, f)
+	case f.database != "" || f.schema != "":
+		return newUsageError(cmd, "--database and --schema go with --print-sql")
 	case f.insecure && (len(f.keys) > 0 || len(f.ageRecipients) > 0 || f.paper || f.agentKey != ""):
 		return newUsageError(cmd, "--insecure-test-mode creates no key slots, so it takes no --key, --age-recipient, --paper or --agent-key")
+	}
+	// No config yet: in a terminal, the wizard writes one (PRD 4.3).
+	var wiz *wizard
+	path := a.configPath()
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) && a.printer.Interactive && !a.opts.json && !f.insecure {
+		if wiz, err = a.askWizard(cmd, f, path); err != nil {
+			return err
+		}
+		if err := a.writeWizardConfig(wiz, path); err != nil {
+			return err
+		}
 	}
 	cfg, err := a.repoConfig()
 	if err != nil {
 		return err
 	}
+	written := ""
+	if wiz != nil {
+		written = path
+	}
+	advise := func() *setupAdvice { return a.setupFor(ctx, cfg, f, wiz) }
 	if f.insecure {
 		if err := crypto.CheckInsecureTestMode(cfg.Repository.Path != ""); err != nil {
 			return err
@@ -96,7 +139,7 @@ func (a *app) runInit(cmd *cobra.Command, f *initFlags) error {
 		return err
 	}
 	if f.insecure {
-		return a.createRepo(ctx, be, cfg.Repository.Location(), true, nil, nil, secrets.Secret{}, secrets.Ref{})
+		return a.createRepo(ctx, be, cfg.Repository.Location(), true, nil, nil, secrets.Secret{}, secrets.Ref{}, written, nil)
 	}
 
 	plan, err := a.planSlots(cmd, f)
@@ -113,7 +156,13 @@ func (a *app) runInit(cmd *cobra.Command, f *initFlags) error {
 		return err
 	}
 	defer paper.Clear()
-	return a.createRepo(ctx, be, cfg.Repository.Location(), false, m, slots, paper, plan.cred)
+	if wiz != nil && wiz.keyFile != "" {
+		if err := saveAgentKey(wiz.keyFile, plan.agent.Expose()); err != nil {
+			return err
+		}
+		a.printer.Message(msg.Message{Level: msg.LevelOK, Fact: "saved the agent slot's passphrase in " + wiz.keyFile + ", readable only by its owner"})
+	}
+	return a.createRepo(ctx, be, cfg.Repository.Location(), false, m, slots, paper, plan.cred, written, advise)
 }
 
 // slotPlan is the slots init will create, with their secrets.
@@ -298,7 +347,7 @@ func (p *slotPlan) build(m *crypto.Material) ([]*crypto.Slot, secrets.Secret, er
 // createRepo tests conditional create, creates the repository, journals
 // it and prints the result.
 func (a *app) createRepo(ctx context.Context, be backend.Backend, location string, insecure bool,
-	m *crypto.Material, slots []*crypto.Slot, paper secrets.Secret, cred secrets.Ref,
+	m *crypto.Material, slots []*crypto.Slot, paper secrets.Secret, cred secrets.Ref, written string, advise func() *setupAdvice,
 ) error {
 	cc, err := lock.TestConditionalCreate(ctx, be)
 	if err != nil {
@@ -316,7 +365,10 @@ func (a *app) createRepo(ctx context.Context, be backend.Backend, location strin
 
 	res := initResult{
 		Repository: r.Config().ID, Location: location, Encryption: r.Config().Encryption,
-		ConditionalCreate: cc, Slots: slotInfos(slots),
+		ConditionalCreate: cc, Slots: slotInfos(slots), Config: written,
+	}
+	if advise != nil {
+		res.Setup = advise()
 	}
 	if !paper.IsEmpty() {
 		res.PaperCode = string(paper.Expose())
@@ -343,6 +395,9 @@ func (a *app) createRepo(ctx context.Context, be backend.Backend, location strin
 	}
 	if res.PaperCode != "" {
 		a.printPaper(res.PaperCode)
+	}
+	if res.Setup != nil {
+		a.printAdvice(res.Setup)
 	}
 	return nil
 }

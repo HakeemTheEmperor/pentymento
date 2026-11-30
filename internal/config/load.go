@@ -394,3 +394,37 @@ func checkPrivate(file string) error {
 	}
 	return nil
 }
+
+// PlaintextSecrets lists the keys, such as
+// targets.prod-pg.credentials.backup.password, whose secrets are written
+// in the config rather than referenced. Load allows them only with
+// allow_plaintext_secrets in a private file; doctor warns about them
+// either way (PRD 8.3).
+func (c *Config) PlaintextSecrets() []string {
+	var out []string
+	walkRefs(reflect.ValueOf(c).Elem(), nil, func(p []string, r secrets.Ref) {
+		if r.IsPlaintext() {
+			out = append(out, strings.Join(p, "."))
+		}
+	})
+	return out
+}
+
+// SecretFiles lists the files the config's file: references name, sorted
+// and once each: pentym agent install lets the service's account read
+// them.
+func (c *Config) SecretFiles() []string {
+	seen := map[string]bool{}
+	var out []string
+	walkRefs(reflect.ValueOf(c).Elem(), nil, func(_ []string, r secrets.Ref) {
+		if r.Scheme() == secrets.SchemeFile {
+			p := strings.TrimPrefix(r.String(), "file:")
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	})
+	sort.Strings(out)
+	return out
+}

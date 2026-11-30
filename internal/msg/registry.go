@@ -65,6 +65,7 @@ var entries = []Entry{
 	{ID: "PTM-2010", Name: "mongodb-role-too-privileged"},
 	{ID: "PTM-2011", Name: "mongodb-standalone"},
 	{ID: "PTM-2012", Name: "mongodb-sharded-unsupported"},
+	{ID: "PTM-2013", Name: "postgres-restore-cannot-create"},
 	{ID: "PTM-3001", Name: "repository-format-newer"},
 	{ID: "PTM-3002", Name: "repository-not-found"},
 	{ID: "PTM-3003", Name: "repository-exists"},

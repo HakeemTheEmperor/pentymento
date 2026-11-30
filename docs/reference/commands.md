@@ -38,7 +38,63 @@ It also tests that the storage honours conditional create, by creating the same 
 
 The paper recovery code is printed on stdout once and stored nowhere: write it down and keep it offline. It is never logged or journaled.
 
-`--print-sql` and `--print-mongo` are not built yet.
+### Setting up from nothing
+
+When the config file does not exist yet, `init` in a terminal asks a few questions, writes a config for the answers (readable only by its owner) and then creates the repository. It never replaces an existing config.
+
+| Question | Decides |
+| --- | --- |
+| Where does pentym run? | The setup (PRD 4.3): on the database host, on a separate backup host, or in Kubernetes |
+| Where should backups be kept? | `repository.path`, or `repository.s3` for `s3://bucket/prefix` (with the region and an optional endpoint; credentials come from the AWS default chain) |
+| Which database, its name, how to reach it | One target, with the minimal roles `pentym_backup`, `pentym_repl` and `pentym_restore` as its credentials |
+| How much recent data could you afford to lose? | The mode: seconds to minutes runs the agent, with `schedule.backup: daily 02:00`; up to a day is a daily backup from cron, with no agent |
+| Save the agent slot's passphrase? | `repository.key: file:<config dir>/agent.key`, holding the agent slot's passphrase, readable only by its owner |
+
+What the config gets for each setup:
+
+| Setup | Connection | Passwords | Also |
+| --- | --- | --- | --- |
+| Same host | Postgres: the Unix socket with peer authentication. MongoDB: the default socket or `localhost` | None for Postgres; MongoDB `file:` references under `<config dir>/secrets/` | `max_rate: 50MB/s`, so base backups leave the database disk bandwidth |
+| Separate host | Postgres: `sslmode: verify-full`, with the CA you give. MongoDB: `tls=true` | `file:` references under `<config dir>/secrets/` | The access rules for the backup host's address |
+| Kubernetes | As a separate host | `env:` references, `repository.key: env:PENTYM_AGENT_KEY` | Use with [`deploy/kubernetes`](../../deploy/README.md#kubernetes) |
+
+Every config gets init's retention: `pitr_window: 7d`, `keep_last: 3`, `keep_daily: 7`, `keep_weekly: 4`, `keep_monthly: 6`.
+
+### Advice
+
+After creating the repository, `init` prints advice for the setup: in a terminal it asks the two setup questions when the wizard did not, and elsewhere `--setup` and `--data-loss` give the answers (`--json` puts it under `setup`). For each target:
+
+- **The storage estimate:** about 1.3 times the database's size under init's retention, plus the PITR window of WAL or oplog with the agent. `init` connects as the backup role to measure the database; when it cannot, it says why and gives the formula.
+- **The access rules** for the database server: for Postgres on the same host, `pg_hba.conf` lines with peer authentication and the `pg_ident.conf` map for the system users that run pentym; on a separate host, `hostssl` lines for the backup host's address (`--allow-from`, or the address this host reaches the server from), or for MongoDB the `net.tls` settings.
+- **Notes**: `max_rate` on the same host, TLS on another host, and the backup schedule the agent needs. A MongoDB standalone server has no oplog, so it is told a daily backup is all it can have.
+
+Then the commands that create the roles, and the next steps: `pentym doctor`, `pentym agent install` and `start` (or the crontab line, or `schtasks` on Windows), a first `pentym backup`, and running `prune` and `verify` where a full key slot unlocks.
+
+### Minimal roles
+
+`--print-sql` and `--print-mongo` print the roles pentym needs and no more (PRD 8.3), with no config and no repository:
+
+```sh
+pentym init --print-sql --database app > pentym-roles.sql
+psql -d app -v ON_ERROR_STOP=1 -f pentym-roles.sql
+pentym init --print-mongo > pentym-users.js     # then load("pentym-users.js") in mongosh
+```
+
+| Role | Postgres | MongoDB |
+| --- | --- | --- |
+| `pentym_backup` | `LOGIN REPLICATION`, member of `pg_read_all_settings` and `pg_read_all_stats`; not a superuser | `backup` and `read` on `local`; base backups and oplog capture |
+| `pentym_repl` | `LOGIN REPLICATION`, for WAL capture | — |
+| `pentym_restore` | `LOGIN`, `CONNECT` on `--database` (default `postgres`), `USAGE, CREATE` on `--schema` (default `public`) | `restore` |
+
+Passwords are never written: the SQL ends with psql's `\password` for each role, and the mongosh script calls `passwordPrompt()`. `--setup same-host` makes the Postgres roles password-free, for peer authentication. With `--setup separate-host --allow-from <address>`, the access rules are added as comments, and the MongoDB backup user may log in only from that address (`authenticationRestrictions`).
+
+| Flag | Meaning |
+| --- | --- |
+| `--print-sql`, `--print-mongo` | Print the minimal roles, then exit |
+| `--database`, `--schema` | With `--print-sql`: where restores load tables |
+| `--setup` | `same-host`, `separate-host` or `kubernetes` |
+| `--data-loss` | `minutes` (the agent) or `day` (a daily cron backup) |
+| `--allow-from <address>` | The address or network pentym connects from, for a separate host's access rules |
 
 ## `pentym key`
 
@@ -109,7 +165,7 @@ Both hold the exclusive lock and are journaled, and both take `--slot <id>`.
 
 ## `pentym doctor [target]`
 
-Checks what pentym needs on this machine and prints one row per check:
+Checks what pentym needs on this machine and for each target, and prints one row per check:
 
 | Check | Reports |
 | --- | --- |
@@ -121,8 +177,15 @@ Checks what pentym needs on this machine and prints one row per check:
 | `canary <target>` | Whether the target's canary is on, how often the agent updates it and as whom. doctor does not write to production |
 | `bucket object lock` | For an S3 bucket: its default Object Lock retention, and a warning when it outlasts `retention.pitr_window`, so prune's deletes would fail ([PTM-3008](../errors/PTM-3008.md)) |
 | `bucket lifecycle rules` | For an S3 bucket: a warning for each enabled lifecycle rule that expires repository objects or moves them to another storage class ([PTM-3009](../errors/PTM-3009.md)) |
+| `repository filesystem` | For a local repository: its filesystem, and a warning on a network filesystem (NFS, SMB, 9P, a network drive) or one pentym cannot classify (FUSE), where exclusive create and rename may not be atomic, so locks and capture leases may not hold |
+| `secrets` | A warning listing each secret written in the config in plaintext (allowed only with `allow_plaintext_secrets`) |
+| `backup role <target>` | Connects as `credentials.backup` and checks what base backups need: the server version, `REPLICATION` (Postgres) or `backup` and `read` on `local` (MongoDB), `wal_level`, a free WAL sender, a replication connection. Too much privilege is a warning ([PTM-2004](../errors/PTM-2004.md), [PTM-2010](../errors/PTM-2010.md)) |
+| `replication role <target>` | When `credentials.replication` is set: `REPLICATION` (Postgres) or reading the oplog (MongoDB), and nothing more |
+| `restore role <target>` | When `credentials.restore` is set: creating tables in a schema of the target's database ([PTM-2013](../errors/PTM-2013.md)) or the `restore` role, and nothing more. When unset, says what restores cannot do |
+| `tls <target>` | A Unix socket or loopback needs no TLS. A server on another host fails without TLS required (`sslmode` `disable`, `allow` or `prefer`; a MongoDB `uri` without `tls=true`), and warns when the certificate is not verified (`sslmode: require`, `tlsInsecure`) |
+| `versions <target>` | The server's version against `pg_dump` and `pg_restore` here, which must be at least its major version (older ones fail), and whether Docker or local binaries can start a side instance of that version |
 
-With a target, only that target's engine is checked; otherwise the engines of the configured targets, or both when none is configured. Missing tools are failures when targets are configured, warnings otherwise. `doctor` exits with code 1 when a check fails; warnings alone exit 0. Connection and privilege checks for each target come with the engines.
+With a target, only that target and its engine are checked; otherwise every target and the engines they use, or both engines when none is configured. Missing tools are failures when targets are configured, warnings otherwise. Each target's checks are given 30 seconds. `doctor` exits with code 1 when a check fails; warnings alone exit 0.
 
 ## `pentym backup <target>`
 
@@ -468,7 +531,7 @@ Registers `pentym agent` with the system's service manager (PRD 7.14, SDD 9.7). 
 | Windows | service `pentym`, started automatically, restarted on failure | the virtual account `NT SERVICE\pentym` | `%ProgramData%\pentym\config.yaml`; the account gets read access to the directory | the account's local application data; warnings and errors in the Event Log |
 
 - On Linux, systemd also creates `/run/pentym` for the service: set `agent.socket: /run/pentym/agent.sock`, so `pentym status --live` and `backup --now` from other users find the agent (install reminds you).
-- The service user needs the config, its secret files and the local repository directory, if any: give it access to them. Scheduled `verify` starts side instances, so it also needs Docker access or local server binaries.
+- Install also makes each existing file a `file:` reference in the config names (such as the `agent.key` that `init` saved) readable by the service user only; on Windows it grants the account read access. The service user also needs the local repository directory, if any: give it access. Scheduled `verify` starts side instances, so it also needs Docker access or local server binaries.
 - `--print` prints the service files instead of installing them (on Windows, a PowerShell script doing the same), for configuration management; it needs no privileges. `--json` prints what install did, or with `--print` the files.
 - Upgrades: stop, replace the binary, start. A binary moved to another path needs `pentym agent install` again.
 

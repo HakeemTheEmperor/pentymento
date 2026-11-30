@@ -17,3 +17,6 @@ type FSInfo struct {
 
 // Filesystem reports the filesystem holding the repository.
 func (b *Backend) Filesystem() (FSInfo, error) { return filesystem(b.root) }
+
+// FilesystemAt reports the filesystem holding path, which must exist.
+func FilesystemAt(path string) (FSInfo, error) { return filesystem(path) }

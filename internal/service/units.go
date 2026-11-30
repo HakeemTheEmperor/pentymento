@@ -42,6 +42,9 @@ type Spec struct {
 	OS         string
 	Executable string
 	ConfigPath string
+	// SecretFiles are the files the config's file: references name, such
+	// as the agent key's: install lets the service's account read them.
+	SecretFiles []string
 }
 
 // User is the account the service runs as.

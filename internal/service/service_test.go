@@ -141,9 +141,12 @@ func (s *fakeSvc) Status() (service.Status, error) {
 }
 
 func TestInstallLinux(t *testing.T) {
-	sys := &fakeSystem{elevated: true, users: map[string]bool{}, paths: map[string]bool{"/etc/pentym/config.yaml": true, "/usr/sbin/nologin": true}}
+	sys := &fakeSystem{elevated: true, users: map[string]bool{}, paths: map[string]bool{"/etc/pentym/config.yaml": true, "/usr/sbin/nologin": true,
+		"/etc/pentym/agent.key": true}}
 	svc := &fakeSvc{}
-	m := &Manager{Spec: spec("linux"), Sys: sys, svc: svc}
+	sp := spec("linux")
+	sp.SecretFiles = []string{"/etc/pentym/agent.key", "/etc/pentym/secrets/missing"}
+	m := &Manager{Spec: sp, Sys: sys, svc: svc}
 	rep, err := m.Install(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +159,7 @@ func TestInstallLinux(t *testing.T) {
 	if len(sys.ran) != 1 || !slices.Equal(sys.ran[0], want) {
 		t.Errorf("ran %v", sys.ran)
 	}
-	if !slices.Equal(sys.owned, []string{"/etc/pentym/config.yaml pentym -rw-------"}) {
+	if !slices.Equal(sys.owned, []string{"/etc/pentym/config.yaml pentym -rw-------", "/etc/pentym/agent.key pentym -rw-------"}) {
 		t.Errorf("owned %v", sys.owned)
 	}
 	// Installed again with the user present: no user is created.

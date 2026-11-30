@@ -47,37 +47,52 @@ func pgSQL(t *testing.T, dsn, sql string) [][]byte {
 	return nil
 }
 
-// pgServer starts a server that allows replication connections, with a
-// minimal backup role and an app database holding about 100 MB.
+// pgPasswords are the test passwords of pentym's roles, by the
+// environment variable their references name.
+var pgPasswords = map[string]string{"BK_PW": "backup-pw", "REPL_PW": "repl-pw", "RS_PW": "restore-pw"}
+
+// pgServer starts a server that allows replication connections, with the
+// minimal roles pentym init --print-sql generates (Build Order C32: every
+// test that uses it shows they suffice), and an app database holding
+// about 100 MB. The target backs up as pentym_backup, captures as
+// pentym_repl and restores as pentym_restore.
 func pgServer(t *testing.T, version string) (engine.Target, *postgres.Engine, string, *dbtest.Postgres) {
 	t.Helper()
 	pg := dbtest.StartPostgres(t, version)
 	hba := string(pgSQL(t, pg.ConnString, "SELECT current_setting('hba_file')")[0])
 	pg.Exec(t, "sh", "-c", "echo 'host replication all all scram-sha-256' >> "+hba)
 	pgSQL(t, pg.ConnString, "SELECT pg_reload_conf()")
-	pgSQL(t, pg.ConnString, "CREATE ROLE pentym_backup LOGIN REPLICATION PASSWORD 'backup-pw'")
+	cfg, err := pgconn.ParseConfig(pg.ConnString)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := (&postgres.Engine{}).RoleScript(engine.RoleOptions{Database: cfg.Database, Passwords: map[string]string{
+		engine.BackupRole: pgPasswords["BK_PW"], engine.ReplicationRole: pgPasswords["REPL_PW"], engine.RestoreRole: pgPasswords["RS_PW"],
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg.Psql(t, script)
 	pgSQL(t, pg.ConnString, "CREATE TABLE orders AS SELECT i AS id, md5(i::text) AS note FROM generate_series(1, 1500000) AS i")
 	// Set hint bits and the visibility map now, so later scans do not
 	// rewrite every page and defeat deduplication between backups.
 	pgSQL(t, pg.ConnString, "VACUUM (FREEZE, ANALYZE) orders")
 	pgSQL(t, pg.ConnString, "CHECKPOINT")
-	cfg, err := pgconn.ParseConfig(pg.ConnString)
-	if err != nil {
-		t.Fatal(err)
+	ref := func(env string) secrets.Ref {
+		r, _ := secrets.ParseRef("env:" + env)
+		return r
 	}
-	ref, _ := secrets.ParseRef("env:BK_PW")
 	target := engine.Target{Name: "prod-pg", Config: config.Target{
 		Engine: "postgres", Host: cfg.Host, Port: int(cfg.Port), SSLMode: "disable",
-		Credentials: config.Credentials{Backup: config.Credential{User: "pentym_backup", Password: ref}},
+		Credentials: config.Credentials{
+			Backup:      config.Credential{User: engine.BackupRole, Password: ref("BK_PW")},
+			Replication: config.Credential{User: engine.ReplicationRole, Password: ref("REPL_PW")},
+			Restore:     config.Credential{User: engine.RestoreRole, Password: ref("RS_PW")},
+		},
 	}}
 	eng := &postgres.Engine{
-		Resolver: secrets.Resolver{Getenv: func(k string) string {
-			if k == "BK_PW" {
-				return "backup-pw"
-			}
-			return ""
-		}},
-		Runner: &toolrun.Runner{SecretDir: filepath.Join(t.TempDir(), "secrets")},
+		Resolver: secrets.Resolver{Getenv: func(k string) string { return pgPasswords[k] }},
+		Runner:   &toolrun.Runner{SecretDir: filepath.Join(t.TempDir(), "secrets")},
 	}
 	return target, eng, pg.ConnString, pg
 }

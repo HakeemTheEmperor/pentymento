@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,8 +47,12 @@ func (a *app) doctorCommand() *cobra.Command {
 		Use:   "doctor [target]",
 		Short: "Check tools, versions, capabilities, privileges and bucket settings",
 		Long: "Check what pentym needs on this machine: database tools and their versions, the instance providers that start temporary " +
-			"servers for restores and verification, and the repository storage's capabilities, including a conditional-create test. " +
-			"With a target, only that target's engine is checked.\n\n" +
+			"servers for restores and verification, the repository storage's capabilities, including a conditional-create test, " +
+			"the filesystem of a local repository and the settings of a bucket, and secrets written in the config instead of referenced.\n\n" +
+			"Then, for each target, it connects as each configured role and flags too much privilege as well as too little " +
+			"(a superuser replication role, a restore role that cannot create tables), checks that a server on another host " +
+			"is reached over TLS with its certificate verified, and that the tools and side instances here can handle the server's version. " +
+			"With a target, only that target and its engine are checked.\n\n" +
 			"It exits with code 1 when a check fails; warnings alone exit 0.",
 		Example: example(
 			"Check everything", "pentym doctor",
@@ -91,17 +96,23 @@ func (a *app) doctorChecks(ctx context.Context, cfg *config.Config, target strin
 
 	var checks []doctorCheck
 	versions := map[string][]instance.Found{}
+	tools := map[string]toolrun.Version{}
 	for _, e := range engines {
-		c, found := doctorTools(ctx, env, e, required)
+		c, found, tv := doctorTools(ctx, env, e, required)
 		versions[e] = found
+		maps.Copy(tools, tv)
 		checks = append(checks, c...)
 	}
 	dockerCheck, dockerOK := doctorDocker(ctx, env)
 	checks = append(checks, dockerCheck)
 	checks = append(checks, doctorProviders(cfg, engines, versions, dockerOK))
 	checks = append(checks, a.doctorRepository(ctx, cfg))
+	if c, ok := doctorFilesystem(cfg); ok {
+		checks = append(checks, c)
+	}
 	checks = append(checks, a.doctorBucket(ctx, cfg)...)
-	checks = append(checks, doctorCanaries(cfg, target)...)
+	checks = append(checks, doctorSecrets(cfg))
+	checks = append(checks, a.doctorTargets(ctx, cfg, target, doctorEnv{tools: tools, servers: versions, docker: dockerOK})...)
 	return checks, nil
 }
 
@@ -199,8 +210,9 @@ func doctorEngines(cfg *config.Config, target string) ([]string, error) {
 	return out, nil
 }
 
-// doctorTools reports an engine's server binaries and client tools.
-func doctorTools(ctx context.Context, env *instance.Env, engine string, required bool) ([]doctorCheck, []instance.Found) {
+// doctorTools reports an engine's server binaries and client tools, and
+// returns the binaries found and the tools' versions.
+func doctorTools(ctx context.Context, env *instance.Env, engine string, required bool) ([]doctorCheck, []instance.Found, map[string]toolrun.Version) {
 	missing := "warning"
 	if required {
 		missing = "failed"
@@ -221,6 +233,7 @@ func doctorTools(ctx context.Context, env *instance.Env, engine string, required
 		server.Status, server.Result = "ok", strings.Join(parts, "; ")
 	}
 	tools := doctorCheck{Check: engine + " tools", Status: "ok"}
+	versions := map[string]toolrun.Version{}
 	var have, lack []string
 	for _, name := range clientTools[engine] {
 		path := ""
@@ -243,6 +256,7 @@ func doctorTools(ctx context.Context, env *instance.Env, engine string, required
 			continue
 		}
 		have = append(have, name+" "+v.String())
+		versions[name] = v
 	}
 	tools.Result = strings.Join(have, ", ")
 	if len(lack) > 0 {
@@ -253,7 +267,7 @@ func doctorTools(ctx context.Context, env *instance.Env, engine string, required
 		tools.Result += "missing: " + strings.Join(lack, ", ")
 		tools.Next = "install the " + engine + " client tools of your server's version"
 	}
-	return []doctorCheck{server, tools}, found
+	return []doctorCheck{server, tools}, found, versions
 }
 
 // doctorDocker reports whether the Docker daemon is reachable.

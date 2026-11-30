@@ -240,6 +240,11 @@ type Target struct {
 	// Canary is the optional canary (PRD 7.11).
 	Canary Canary `yaml:"canary"`
 
+	// MaxRate caps how fast base backups read the database, such as
+	// 50MB/s, so a backup on the database host leaves it disk bandwidth
+	// (PRD 4.3); empty means no cap. See ParseRate.
+	MaxRate string `yaml:"max_rate"`
+
 	// Schedule is when the agent runs the target's jobs (PRD 7.9).
 	Schedule Schedule `yaml:"schedule"`
 	// Timezone is the IANA time zone the schedule's times of day are in,
@@ -501,6 +506,9 @@ func (c *Config) validate() error {
 		if err := t.validateSchedule(name); err != nil {
 			return err
 		}
+		if _, err := ParseRate(t.MaxRate); err != nil {
+			return fmt.Errorf("target %s: max_rate: %w", name, err)
+		}
 	}
 	return nil
 }
@@ -709,3 +717,8 @@ func (t Target) SlotName(name string) string {
 	}
 	return DefaultSlot(name)
 }
+
+// ValidTargetName reports whether name is a valid target name: lowercase
+// letters, digits, - and _, starting with a letter or digit, at most 63
+// characters.
+func ValidTargetName(name string) bool { return targetNameRE.MatchString(name) }

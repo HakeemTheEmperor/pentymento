@@ -121,7 +121,8 @@ func (e *Engine) mongodump(ctx context.Context, t engine.Target, sink engine.Arc
 		}
 		done <- read{sum, err}
 	}()
-	cmd.Stdout = io.MultiWriter(w, pwr)
+	// max_rate slows reading the archive, and so mongodump (PRD 4.3).
+	cmd.Stdout = engine.LimitWriter(ctx, io.MultiWriter(w, pwr), t.Config.Rate())
 	runErr := e.Runner.Run(ctx, cmd)
 	_ = pwr.CloseWithError(runErr)
 	got := <-done

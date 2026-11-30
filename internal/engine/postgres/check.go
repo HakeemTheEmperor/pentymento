@@ -84,6 +84,16 @@ func (e *Engine) Check(ctx context.Context, t engine.Target) (*engine.CheckResul
 		add(msg.LevelFailed, IDNoReplication, role+" lacks the REPLICATION attribute, which base backups need",
 			"ALTER ROLE "+role+" REPLICATION;")
 	}
+	if !super {
+		if rows, err := query(ctx, conn, roleAttrsSQL); err == nil {
+			if a, err := readRoleAttrs(rows); err == nil {
+				if x := a.excess(true); len(x) > 0 {
+					add(msg.LevelWarning, IDTooMuchPrivilege, role+" has "+strings.Join(x, ", ")+", which is more privilege than backups need",
+						"use a role with only REPLICATION: pentym init --print-sql prints one")
+				}
+			}
+		}
+	}
 	if walLevel == "minimal" {
 		add(msg.LevelFailed, IDWALLevel, "wal_level is minimal, which allows no base backups over replication",
 			"set wal_level = replica in postgresql.conf and restart Postgres")

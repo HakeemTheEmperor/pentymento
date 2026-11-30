@@ -48,6 +48,8 @@ type cliEnv struct {
 	repoDir string
 	config  string
 	env     map[string]string
+	// engines, when set, replaces the engines.
+	engines engineFactory
 }
 
 // newCLIEnv writes a config whose repository.key is key (none if empty).
@@ -81,6 +83,7 @@ func (c *cliEnv) run(stdin string, interactive bool, args ...string) result {
 	var stdout, stderr bytes.Buffer
 	a := newApp(strings.NewReader(stdin), &stdout, &stderr, func(k string) string { return c.env[k] })
 	a.interactive = interactive
+	a.engineFor = c.engines
 	code := a.execute(context.Background(), append([]string{"--config", c.config}, args...))
 	return result{code, stdout.String(), stderr.String()}
 }
@@ -350,8 +353,14 @@ func TestInitRefusals(t *testing.T) {
 			`--age-recipient "age1nope" is not an age X25519 recipient (age1…)`},
 		{"insecure with slots", []string{"--insecure-test-mode", "--key", "env:K1"}, msg.ExitUsage, "",
 			"--insecure-test-mode creates no key slots, so it takes no --key, --age-recipient, --paper or --agent-key"},
-		{"role printing", []string{"--print-sql"}, msg.ExitNotImplemented, "",
-			"--print-sql and --print-mongo are not implemented in this build"},
+		{"both role scripts", []string{"--print-sql", "--print-mongo"}, msg.ExitUsage, "", "give --print-sql or --print-mongo, not both"},
+		{"bad setup", []string{"--setup", "cloud"}, msg.ExitUsage, "", `--setup must be same-host, separate-host, kubernetes, not "cloud"`},
+		{"bad data loss", []string{"--data-loss", "hour"}, msg.ExitUsage, "", `--data-loss must be minutes or day, not "hour"`},
+		{"bad address", []string{"--print-sql", "--allow-from", "db host"}, msg.ExitUsage, "",
+			`--allow-from: "db host" is not an IP address or network, such as 10.0.0.5 or 10.0.0.0/24`},
+		{"separate host without address", []string{"--print-sql", "--setup", "separate-host"}, msg.ExitUsage, "",
+			"--setup separate-host needs --allow-from with the address pentym connects from, for the access rules"},
+		{"database without print-sql", []string{"--database", "app"}, msg.ExitUsage, "", "--database and --schema go with --print-sql"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -445,7 +454,7 @@ func TestInitWarnsWithoutConditionalCreate(t *testing.T) {
 		a := newApp(nil, &stdout, &stderr, nil)
 		a.opts.json = jsonOut
 		a.printer = &cliout.Printer{Stdout: &stdout, Stderr: &stderr, JSON: jsonOut, Unicode: true, Verbosity: cliout.Verbose}
-		if err := a.createRepo(context.Background(), overwriting{be}, "/repo", true, nil, nil, secrets.Secret{}, secrets.Ref{}); err != nil {
+		if err := a.createRepo(context.Background(), overwriting{be}, "/repo", true, nil, nil, secrets.Secret{}, secrets.Ref{}, "", nil); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.HasPrefix(stderr.String(), "! the storage does not honour conditional create: creating the same object twice succeeded (PTM-3005)\n") {

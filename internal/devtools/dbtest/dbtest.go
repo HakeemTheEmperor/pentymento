@@ -97,6 +97,14 @@ func (p *Postgres) Exec(t testing.TB, cmd ...string) string {
 	return string(out)
 }
 
+// Psql runs a script with psql inside the container, as the superuser,
+// stopping at the first error, and returns its output. The script may hold
+// psql meta-commands such as \connect.
+func (p *Postgres) Psql(t testing.TB, script string) string {
+	t.Helper()
+	return p.Exec(t, "sh", "-c", `printf '%s' "$0" | psql -X -q -v ON_ERROR_STOP=1 -U pentym_test -d pentym_test -f -`, script)
+}
+
 // StartPostgres starts a Postgres container of the given major version and
 // stops it when the test finishes.
 func StartPostgres(t testing.TB, version string) *Postgres {
@@ -134,6 +142,28 @@ type MongoDB struct {
 	TargetURI string
 	// ReplicaSet is the replica set name; empty for a standalone.
 	ReplicaSet string
+
+	container *tcmongodb.MongoDBContainer
+	password  string
+}
+
+// Mongosh runs a script with mongosh inside the container, logged in as
+// the root user, and returns its output; an error in the script fails the
+// test.
+func (m *MongoDB) Mongosh(t testing.TB, script string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	uri := "mongodb://root:" + m.password + "@localhost:27017/admin?directConnection=true"
+	code, r, err := m.container.Exec(ctx, []string{"mongosh", "--quiet", uri, "--eval", script}, tcexec.Multiplexed())
+	if err != nil {
+		t.Fatalf("mongosh: %v", err)
+	}
+	out, _ := io.ReadAll(r)
+	if code != 0 {
+		t.Fatalf("mongosh: exit code %d: %s", code, out)
+	}
+	return string(out)
 }
 
 // StartMongoDB starts a MongoDB container of the given version as a
@@ -156,8 +186,9 @@ func startReplicaSet(t testing.TB, version string, opts ...testcontainers.Contai
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
+	password := randomPassword(t)
 	opts = append([]testcontainers.ContainerCustomizer{tcmongodb.WithReplicaSet(replicaSetName),
-		tcmongodb.WithUsername("root"), tcmongodb.WithPassword(randomPassword(t))}, opts...)
+		tcmongodb.WithUsername("root"), tcmongodb.WithPassword(password)}, opts...)
 	c, err := tcmongodb.Run(ctx, "mongo:"+version, opts...)
 	testcontainers.CleanupContainer(t, c)
 	if err != nil {
@@ -172,7 +203,7 @@ func startReplicaSet(t testing.TB, version string, opts ...testcontainers.Contai
 		t.Fatalf("mongo:%s connection string: %v", version, err)
 	}
 	waitForMongo(ctx, t, version, uri)
-	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri), ReplicaSet: replicaSetName}
+	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri), ReplicaSet: replicaSetName, container: c, password: password}
 }
 
 // StartMongoDBStandalone starts a MongoDB container of the given version as
@@ -183,7 +214,8 @@ func StartMongoDBStandalone(t testing.TB, version string) *MongoDB {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	c, err := tcmongodb.Run(ctx, "mongo:"+version, tcmongodb.WithUsername("root"), tcmongodb.WithPassword(randomPassword(t)))
+	password := randomPassword(t)
+	c, err := tcmongodb.Run(ctx, "mongo:"+version, tcmongodb.WithUsername("root"), tcmongodb.WithPassword(password))
 	testcontainers.CleanupContainer(t, c)
 	if err != nil {
 		t.Fatalf("start mongo:%s: %v", version, err)
@@ -193,7 +225,7 @@ func StartMongoDBStandalone(t testing.TB, version string) *MongoDB {
 		t.Fatalf("mongo:%s connection string: %v", version, err)
 	}
 	waitForMongo(ctx, t, version, uri)
-	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri)}
+	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri), container: c, password: password}
 }
 
 // waitForMongo waits until the server accepts an authenticated ping from

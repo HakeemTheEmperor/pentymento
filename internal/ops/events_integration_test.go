@@ -15,11 +15,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"go.mongodb.org/mongo-driver/v2/bson"
 
-	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/devtools/dbtest"
 	"github.com/HakeemTheEmperor/pentymento/internal/engine"
 	"github.com/HakeemTheEmperor/pentymento/internal/repo"
-	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
 // eventSink records detected events and keeps the catalog timeline in
@@ -90,14 +88,7 @@ func TestPostgresBeforeEvent(t *testing.T) {
 				t.Fatal(err)
 			}
 			target.Config.Database = cfg.Database
-			rsRef, _ := secrets.ParseRef("env:RS_PW")
-			target.Config.Credentials.Restore = config.Credential{User: "pentym_restore", Password: rsRef}
-			eng.Resolver = secrets.Resolver{Getenv: func(k string) string {
-				return map[string]string{"BK_PW": "backup-pw", "RS_PW": "restore-pw"}[k]
-			}}
 			eng.ToolDirs = newestClientTools()
-			pgSQL(t, dsn, "CREATE ROLE pentym_restore LOGIN PASSWORD 'restore-pw'")
-			pgSQL(t, dsn, "GRANT USAGE, CREATE ON SCHEMA public TO pentym_restore")
 			pgSQL(t, dsn, "DROP TABLE orders") // the shared server's 100 MB; a small one is quicker to extract
 			pgSQL(t, dsn, "CREATE TABLE orders (id int PRIMARY KEY, note text NOT NULL)")
 			pgSQL(t, dsn, "INSERT INTO orders SELECT i, md5(i::text) FROM generate_series(1, 1000) AS i")

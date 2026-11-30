@@ -97,7 +97,10 @@ func TestPostgresVerify(t *testing.T) {
 			target.Config.Canary = config.Canary{Enabled: true}
 			target.Config.Credentials.Canary = config.Credential{User: "pentym_canary", Password: cnRef}
 			eng.Resolver = secrets.Resolver{Getenv: func(k string) string {
-				return map[string]string{"BK_PW": "backup-pw", "CN_PW": "canary-pw"}[k]
+				if k == "CN_PW" {
+					return "canary-pw"
+				}
+				return pgPasswords[k]
 			}}
 			if _, err := eng.WriteCanary(ctx, target); err == nil || !strings.Contains(err.Error(), "create pentym.canary") {
 				t.Fatalf("the canary without CREATE on the database: %v", err)
