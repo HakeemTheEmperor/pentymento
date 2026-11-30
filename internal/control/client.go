@@ -82,6 +82,28 @@ func (c *Client) Status(ctx context.Context) (*agent.Status, error) {
 	return &s, nil
 }
 
+// Metrics returns the agent's metrics in the Prometheus text format.
+func (c *Client) Metrics(ctx context.Context) (string, error) {
+	u := url.URL{Scheme: "http", Host: "pentym-agent", Path: PathMetrics}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("the agent answered %s", resp.Status)
+	}
+	return string(body), nil
+}
+
 // Reload makes the agent reload its configuration.
 func (c *Client) Reload(ctx context.Context) (*agent.ReloadResult, error) {
 	var r agent.ReloadResult

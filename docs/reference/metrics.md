@@ -20,6 +20,17 @@ pentym exposes Prometheus metrics at `/metrics` on the agent's control socket an
 | `pentym_lease_held` | gauge | `target` | 1 while this agent holds the target's capture lease, otherwise 0 |
 | `pentym_verify_last_result` | gauge | `target`, `level` | Result of the last verify with a preset (`level` is `quick`, `standard` or `deep`): 1 passed, 0 failed |
 
+Where the values come from:
+
+- Capture metrics (`capture_lag`, `pg_slot_retained_wal_bytes`, `mongo_oplog_window`) are read every 30 seconds while the agent captures a target.
+- `pentym_pitr_window_seconds` is computed from the repository when the agent gains a target's lease and every 5 minutes after, as `pentym status` computes it.
+- `pentym_repo_bytes` is measured with one listing of the repository when the agent starts and every hour; `kind` is `packs`, `index`, `wal`, `oplog` or `metadata`.
+- `pentym_backend_request_duration_seconds` and `pentym_backend_request_errors_total` count every storage request the agent makes; `op` is `put`, `get`, `stat`, `list` or `delete`. A missing object, and an object that already exists on a conditional create, are answers rather than errors. A `get` is timed to its first byte.
+- `pentym_upload_queue_depth` changes as capture's uploads queue for the agent's workers.
+- Job metrics come from every job the agent runs: scheduled ones, `backup --now` and the base backups capture forces.
+
+The repository ships a [Grafana dashboard](../../deploy/grafana/pentymento.json) showing all of these, and [example Prometheus alert rules](../../deploy/prometheus/pentymento-alerts.yml) mirroring the critical notifications; see [deploy/README.md](../../deploy/README.md).
+
 Histogram buckets:
 
 - `pentym_job_duration_seconds`: 1, 5, 15 and 30 seconds; 1, 5, 15 and 30 minutes; 1, 2, 4, 8 and 24 hours.

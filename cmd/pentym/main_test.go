@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -148,6 +149,8 @@ var implemented = map[string]bool{
 	"pentym pin":                true,
 	"pentym unpin":              true,
 	"pentym notify test":        true,
+	"pentym history":            true,
+	"pentym debug bundle":       true,
 }
 
 func TestStubsAreNotImplemented(t *testing.T) {
@@ -157,7 +160,11 @@ func TestStubsAreNotImplemented(t *testing.T) {
 			return // groups need a subcommand
 		}
 		path := strings.Fields(c.CommandPath())[1:]
-		r := pentym(t, append(path, stubArgs(c)...)...)
+		argv := append(path, stubArgs(c)...)
+		if c.CommandPath() == "pentym debug bundle" {
+			argv = append(argv, "--output", filepath.Join(t.TempDir(), "bundle.zip")) // never into the source tree
+		}
+		r := pentym(t, argv...)
 		if implemented[c.CommandPath()] {
 			if r.code == msg.ExitNotImplemented || strings.Contains(r.stderr, "not implemented") {
 				t.Errorf("%s is built but reports not implemented: %s", c.CommandPath(), r.stderr)
@@ -237,7 +244,7 @@ func TestUsageErrors(t *testing.T) {
 }
 
 func TestJSONError(t *testing.T) {
-	r := pentym(t, "--json", "history", "prod-pg")
+	r := pentym(t, "--json", "agent", "install")
 	if r.code != msg.ExitNotImplemented {
 		t.Fatalf("exit code = %d", r.code)
 	}
@@ -250,7 +257,7 @@ func TestJSONError(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
 		t.Fatalf("stdout is not one JSON document: %v\n%s", err, r.stdout)
 	}
-	want := map[string]string{"message": "pentym history is not implemented in this build", "next": "pentym --help"}
+	want := map[string]string{"message": "pentym agent install is not implemented in this build", "next": "pentym --help"}
 	if len(doc.Error) != len(want) || doc.Error["message"] != want["message"] || doc.Error["next"] != want["next"] {
 		t.Errorf("error document = %v, want %v", doc.Error, want)
 	}
@@ -265,18 +272,18 @@ func TestJSONError(t *testing.T) {
 
 func TestOutputModes(t *testing.T) {
 	// ASCII fallback.
-	r := pentym(t, "--ascii", "history", "prod-pg")
-	if r.stderr != "FAIL pentym history is not implemented in this build\n-> pentym --help\n" {
+	r := pentym(t, "--ascii", "agent", "install")
+	if r.stderr != "FAIL pentym agent install is not implemented in this build\n-> pentym --help\n" {
 		t.Errorf("--ascii stderr = %q", r.stderr)
 	}
 	// Forced colour on a non-terminal.
-	r = pentym(t, "--color=always", "history", "prod-pg")
-	if r.stderr != "\x1b[31m✗\x1b[0m pentym history is not implemented in this build\n→ \x1b[1mpentym --help\x1b[0m\n" {
+	r = pentym(t, "--color=always", "agent", "install")
+	if r.stderr != "\x1b[31m✗\x1b[0m pentym agent install is not implemented in this build\n→ \x1b[1mpentym --help\x1b[0m\n" {
 		t.Errorf("--color=always stderr = %q", r.stderr)
 	}
 	// Quiet still shows errors.
-	r = pentym(t, "-q", "history", "prod-pg")
-	if !strings.HasPrefix(r.stderr, "✗ pentym history") {
+	r = pentym(t, "-q", "agent", "install")
+	if !strings.HasPrefix(r.stderr, "✗ pentym agent install") {
 		t.Errorf("-q hid the error: %q", r.stderr)
 	}
 }

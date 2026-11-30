@@ -53,6 +53,8 @@ type Config struct {
 	CatchUp CatchUp `yaml:"catch_up"`
 	// Notify configures notifications.
 	Notify Notify `yaml:"notify"`
+	// Log configures the agent's log file.
+	Log Log `yaml:"log"`
 }
 
 // Agent configures the long-running agent (SDD 9).
@@ -444,6 +446,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Notify.validate(c.Targets); err != nil {
+		return err
+	}
+	if err := c.Log.validate(); err != nil {
 		return err
 	}
 	seenProvider := map[string]bool{}

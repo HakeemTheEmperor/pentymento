@@ -5,7 +5,6 @@ package telemetry
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 )
@@ -30,23 +29,7 @@ var baseKeys = []string{KeyTarget, KeyJob, KeyRunID, KeyComponent}
 // FormatJSON or "" for text on a terminal (tty) and JSON otherwise. Every
 // line carries target, job, run_id and component.
 func NewLogger(w io.Writer, format string, tty bool, level slog.Leveler) (*slog.Logger, error) {
-	if format == "" {
-		format = FormatJSON
-		if tty {
-			format = FormatText
-		}
-	}
-	opts := &slog.HandlerOptions{Level: level}
-	var h slog.Handler
-	switch format {
-	case FormatText:
-		h = slog.NewTextHandler(w, opts)
-	case FormatJSON:
-		h = slog.NewJSONHandler(w, opts)
-	default:
-		return nil, fmt.Errorf("log format must be text or json, not %q", format)
-	}
-	return slog.New(&baseFieldsHandler{h: h, have: map[string]bool{}}), nil
+	return NewTeeLogger(level, []Sink{{W: w, Format: format, TTY: tty}})
 }
 
 // Discard is a logger that writes nothing.

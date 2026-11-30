@@ -21,6 +21,8 @@ import (
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tcmongodb "github.com/testcontainers/testcontainers-go/modules/mongodb"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Environment variables that select the engine versions under test.
@@ -169,6 +171,7 @@ func startReplicaSet(t testing.TB, version string, opts ...testcontainers.Contai
 	if err != nil {
 		t.Fatalf("mongo:%s connection string: %v", version, err)
 	}
+	waitForMongo(ctx, t, version, uri)
 	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri), ReplicaSet: replicaSetName}
 }
 
@@ -189,7 +192,36 @@ func StartMongoDBStandalone(t testing.TB, version string) *MongoDB {
 	if err != nil {
 		t.Fatalf("mongo:%s connection string: %v", version, err)
 	}
+	waitForMongo(ctx, t, version, uri)
 	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri)}
+}
+
+// waitForMongo waits until the server accepts an authenticated ping from
+// the host. The image's entrypoint starts mongod once to create the root
+// user, stops it and starts it again; the module's wait can match the
+// first start's "Waiting for connections", so the server may still be
+// restarting when the container is reported ready.
+func waitForMongo(ctx context.Context, t testing.TB, version, uri string) {
+	t.Helper()
+	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetServerSelectionTimeout(2 * time.Second))
+	if err != nil {
+		t.Fatalf("mongo:%s client: %v", version, err)
+	}
+	defer func() { _ = client.Disconnect(context.Background()) }()
+	var last error
+	for ctx.Err() == nil {
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		last = client.Ping(pctx, nil)
+		cancel()
+		if last == nil {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	t.Fatalf("mongo:%s did not accept connections: %v", version, last)
 }
 
 // withoutUser removes the user and password from a MongoDB URI.

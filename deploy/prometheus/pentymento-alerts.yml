@@ -1,0 +1,116 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+#
+# Example Prometheus alert rules for pentym agents, mirroring the critical
+# notifications (PRD 7.12) at the thresholds of PRD 9.1. pentym's own
+# notifications need no Prometheus; these are for teams that alert from it.
+#
+# Load them with rule_files in prometheus.yml. The scrape job is assumed to
+# be named "pentym"; adjust PentymAgentDown if yours differs. The backup age
+# rule assumes daily backups: change 36h to 1.5x your backup interval.
+
+groups:
+  - name: pentymento
+    rules:
+      - alert: PentymAgentDown
+        expr: up{job="pentym"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "pentym agent on {{ $labels.instance }} is not answering"
+          description: "Capture and schedules stop while no agent runs. Run pentym status to see each target's agent and window."
+
+      - alert: PentymNoCapture
+        expr: sum by (target) (pentym_lease_held) < 1
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "no agent captures {{ $labels.target }}"
+          description: "No scraped agent holds the target's capture lease. Run pentym status {{ $labels.target }}; pentym catch-up drains what the server still retains."
+
+      - alert: PentymCaptureLagWarning
+        expr: pentym_capture_lag_seconds > 300
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "capture of {{ $labels.target }} lags {{ $value | humanizeDuration }}"
+          description: "Changes in that time are not protected yet. Run pentym status {{ $labels.target }} --live."
+
+      - alert: PentymCaptureLagCritical
+        expr: pentym_capture_lag_seconds > 900
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "capture of {{ $labels.target }} lags {{ $value | humanizeDuration }}"
+          description: "Changes in that time are not protected yet. Run pentym status {{ $labels.target }} --live."
+
+      - alert: PentymSlotRetainedWALCritical
+        expr: pentym_pg_slot_retained_wal_bytes > 50 * 1024 * 1024 * 1024
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "the replication slot of {{ $labels.target }} retains {{ $value | humanize1024 }}B of WAL"
+          description: "Retained WAL fills the server's disk. Check capture keeps up with pentym status {{ $labels.target }} --live, and set max_slot_wal_keep_size (pentym doctor {{ $labels.target }})."
+
+      - alert: PentymOplogWindowShort
+        expr: pentym_mongo_oplog_window_seconds < 6 * 3600
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "the oplog window of {{ $labels.target }} is {{ $value | humanizeDuration }}"
+          description: "If capture stops for longer, entries are lost and a gap is recorded. Enlarge the oplog with replSetResizeOplog; pentym status {{ $labels.target }} --live shows the window."
+
+      - alert: PentymBackupOverdue
+        expr: time() - pentym_last_success_timestamp_seconds{job="backup"} > 36 * 3600
+        labels:
+          severity: critical
+        annotations:
+          summary: "no successful backup of {{ $labels.target }} for {{ $value | humanizeDuration }}"
+          description: "Restores start from an ever older snapshot. Run pentym backup {{ $labels.target }}, and see why the scheduled ones fail: pentym history {{ $labels.target }}."
+
+      - alert: PentymVerifyFailed
+        expr: pentym_verify_last_result == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "verify ({{ $labels.level }}) of {{ $labels.target }} failed"
+          description: "The snapshot was not marked verified. Run pentym check {{ $labels.target }}, then pentym verify {{ $labels.target }}."
+
+      - alert: PentymDestructiveEvent
+        expr: increase(pentym_events_detected_total[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "a destructive event ({{ $labels.type }}) was detected"
+          description: "Run pentym events <target> to see it, and pentym restore <target> --before-event <n> to undo it."
+
+      - alert: PentymCaptureFailing
+        expr: increase(pentym_job_failures_total{job="capture"}[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "capture of {{ $labels.target }} failed or recorded a gap"
+          description: "Point-in-time recovery cannot reach inside a gap. Run pentym status {{ $labels.target }} to see the actual window."
+
+      - alert: PentymJobFailed
+        expr: increase(pentym_job_failures_total{job!="capture"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }} of {{ $labels.target }} failed"
+          description: "Run pentym history {{ $labels.target }} --since 1d to see why."
+
+      - alert: PentymStorageErrors
+        expr: sum by (instance, op) (rate(pentym_backend_request_errors_total[10m])) > 0.1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "storage requests ({{ $labels.op }}) are failing on {{ $labels.instance }}"
+          description: "Uploads and reads retry with backoff, but captures and backups stall while storage fails. Run pentym doctor."

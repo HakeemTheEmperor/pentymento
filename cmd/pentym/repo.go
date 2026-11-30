@@ -53,6 +53,15 @@ func (a *app) repoConfig() (*config.Config, error) {
 // openBackend returns the storage backend for the configured repository:
 // a local directory or an S3-compatible bucket.
 func (a *app) openBackend(ctx context.Context, cfg *config.Config) (backend.Backend, error) {
+	be, err := a.openStorage(ctx, cfg)
+	if err != nil || a.observe == nil {
+		return be, err
+	}
+	return backend.Observe(be, a.observe), nil
+}
+
+// openStorage opens the configured storage backend.
+func (a *app) openStorage(ctx context.Context, cfg *config.Config) (backend.Backend, error) {
 	if s := cfg.Repository.S3; s.IsSet() {
 		o := s3.Options{Bucket: s.Bucket, Prefix: s.Prefix, Region: s.Region, Endpoint: s.Endpoint, PathStyle: s.PathStyle}
 		if !s.Credentials.AccessKeyID.IsZero() {

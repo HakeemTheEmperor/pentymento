@@ -21,8 +21,8 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 )
 
-// Monitoring defaults (PRD 9.1). The configuration keys come with
-// notifications.
+// Monitoring thresholds (PRD 9.1). They are fixed: no configuration
+// keys set them yet.
 const (
 	// HealthInterval is how often capture checks what the server retains.
 	HealthInterval = 30 * time.Second
