@@ -123,7 +123,9 @@ make lint
 | --- | --- |
 | `make test` | Unit tests, with the race detector where cgo is available |
 | `make test-integration` | Unit tests plus database integration tests (needs Docker) |
-| `make bench` | Microbenchmarks |
+| `make bench-micro` | Microbenchmarks: the chunker, chunk IDs, compression, encryption and packs |
+| `make bench` | The macro benchmarks on the documented machine; see [bench/README.md](bench/README.md) |
+| `make bench-report` | Regenerate the benchmark summaries and README's "By the numbers" from `bench/results` |
 | `make lint` | `go vet`, `golangci-lint`, `staticcheck`, the licence-header check, the documentation check (links, anchors, glossary) and the brand exports |
 | `make brand` | Export the brand kit's PNG and ICO files from its SVG masters |
 | `make leaktest` | Secret-leak tests: known fake secrets must never appear in any output |
@@ -149,6 +151,7 @@ PENTYM_TEST_POSTGRES=17 PENTYM_TEST_MONGODB=8.0 make test-integration
 | `pr` | Lint, unit tests with `-race` on Linux, macOS and Windows, commits and DCO, secret leak, message IDs, licences, `govulncheck`, `gosec`, integration on Postgres 17 and MongoDB 8.0, benchmarks | Every pull request to `main` |
 | `nightly` | Integration on every supported Postgres and MongoDB version, and external links in the docs | Daily at 02:00 UTC, or by hand |
 | `release` | Release gates | Pushing a `v*` tag |
+| `bench` | The macro benchmarks at small scale against a local MinIO; by hand, the full run on the self-hosted benchmark machine ([bench/README.md](bench/README.md)) | Daily at 03:00 UTC, or by hand |
 
 ### Windows
 

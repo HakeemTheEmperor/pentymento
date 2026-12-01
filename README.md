@@ -50,9 +50,11 @@ sudo pentym status
 
 ## By the numbers
 
-<!-- By the numbers slot: filled by Build Order C34 with the five headline metrics, measured on documented hardware. -->
+<!-- bench:begin: written by `make bench-report` from bench/results; do not edit -->
 
-Benchmarks are measured with `make bench` on documented hardware and published, with their raw data, alongside v1.0. Until then this section has no figures.
+Benchmarks are measured with `make bench` on documented hardware and published here, with their raw data in [bench/](bench/README.md), alongside v1.0. Until then this section has no figures.
+
+<!-- bench:end -->
 
 ## How it works
 

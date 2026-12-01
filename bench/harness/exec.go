@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Toluwalase Akinyemi
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Cmd is one command the harness runs.
+type Cmd struct {
+	Name string
+	Args []string
+	// User runs it as that system user (through runuser), such as
+	// postgres or bench; empty runs it as the harness.
+	User string
+	Env  []string
+	// Shell runs Name as a bash script, for pipelines.
+	Shell  bool
+	Stdin  io.Reader
+	Stdout io.Writer
+}
+
+// Measure is what running a command cost.
+type Measure struct {
+	Seconds    float64 `json:"seconds"`
+	CPUSeconds float64 `json:"cpu_seconds"`
+	// PeakRSS is the largest resident set of the command and the
+	// children it waited for, in bytes (getrusage's maximum RSS).
+	PeakRSS int64 `json:"peak_rss_bytes"`
+}
+
+// argv is the command line, wrapped for its user.
+func (c Cmd) argv() []string {
+	inner := append([]string{c.Name}, c.Args...)
+	if c.Shell {
+		inner = []string{"bash", "-o", "pipefail", "-c", c.Name}
+	}
+	if c.User == "" {
+		return inner
+	}
+	out := []string{"runuser", "-u", c.User, "--", "env"}
+	out = append(out, c.Env...)
+	return append(out, inner...)
+}
+
+func (c Cmd) String() string { return strings.Join(c.argv(), " ") }
+
+// logf writes progress for whoever watches a run.
+func logf(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, "%s  %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
+}
+
+// run runs a command to its end and measures it. Its output is returned
+// unless Stdout takes it; stderr is kept for errors.
+func run(ctx context.Context, c Cmd) (string, Measure, error) {
+	argv := c.argv()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the harness's own commands
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 30 * time.Second
+	if c.User == "" {
+		cmd.Env = append(os.Environ(), c.Env...)
+	}
+	cmd.Stdin = c.Stdin
+	var out, errb bytes.Buffer
+	cmd.Stdout = &out
+	if c.Stdout != nil {
+		cmd.Stdout = c.Stdout
+	}
+	cmd.Stderr = &errb
+	start := time.Now()
+	err := cmd.Run()
+	m := Measure{Seconds: time.Since(start).Seconds()}
+	if ps := cmd.ProcessState; ps != nil {
+		m.CPUSeconds = (ps.UserTime() + ps.SystemTime()).Seconds()
+		m.PeakRSS = maxRSS(ps)
+	}
+	if err != nil {
+		return out.String(), m, fmt.Errorf("%s: %w: %s", c.Name, err, tail(errb.String(), 2000))
+	}
+	return out.String(), m, nil
+}
+
+// must runs a command and returns its trimmed output.
+func must(ctx context.Context, c Cmd) (string, error) {
+	out, _, err := run(ctx, c)
+	return strings.TrimSpace(out), err
+}
+
+// start starts a long-running command, such as the agent; stop it with
+// the returned function, which sends SIGTERM and waits.
+func start(ctx context.Context, c Cmd, logFile string) (func() error, error) {
+	argv := c.argv()
+	cmd := exec.Command(argv[0], argv[1:]...) // #nosec G204 -- the harness's own commands
+	if c.User == "" {
+		cmd.Env = append(os.Environ(), c.Env...)
+	}
+	f, err := os.Create(logFile) // #nosec G304 -- the run's own log
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stdout, cmd.Stderr = f, f
+	if err := cmd.Start(); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	stop := func() error {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case err := <-done:
+			_ = f.Close()
+			return ignoreSignal(err)
+		case <-time.After(60 * time.Second):
+			_ = cmd.Process.Kill()
+			err := <-done
+			_ = f.Close()
+			return fmt.Errorf("%s did not stop within 60 s and was killed: %v", c.Name, err)
+		}
+	}
+	go func() {
+		<-ctx.Done()
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+	}()
+	return stop, nil
+}
+
+// ignoreSignal treats an exit by SIGTERM as a clean stop.
+func ignoreSignal(err error) error {
+	if ee, ok := err.(*exec.ExitError); ok && !ee.Exited() {
+		return nil
+	}
+	return err
+}
+
+func tail(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return "…" + s[len(s)-n:]
+	}
+	return s
+}
+
+// waitFor polls ok every interval until it holds or limit passes.
+func waitFor(ctx context.Context, what string, limit, interval time.Duration, ok func() bool) error {
+	deadline := time.Now().Add(limit)
+	for !ok() {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("timed out after %s waiting for %s", limit, what)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(interval):
+		}
+	}
+	return nil
+}

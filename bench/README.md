@@ -1,0 +1,82 @@
+# Benchmarks
+
+Pentymento's published numbers come from here, and `make bench` reproduces them: the scripts, the datasets' generators, every tool's configuration and the raw results are in this directory. No number appears in the README or the docs before it is measured; a test fails if README's "By the numbers" differs from what [`results/`](results/README.md) gives.
+
+## What is measured
+
+The five headline metrics of PRD 10.3, for Postgres and MongoDB, for pentym, a baseline and reference tools.
+
+| # | Metric | How |
+| --- | --- | --- |
+| 1 | Peak memory of one backup, at 10, 50 and 100 GB | One backup into an empty repository, on a static dataset. Peak memory is the command's maximum resident set (`getrusage`), its child processes included; for PBM, whose work happens in `pbm-agent`, the agent's resident set sampled every 200 ms. Time and CPU are recorded too |
+| 2 | Storage after 30 days of daily backups, against 30 dumps | A 10 GB dataset; each day changes 2% to 5% of the rows or documents (a seeded share, the same rows every run) and every tool takes its daily backup. Then the bytes under each tool's prefix in the bucket. pgBackRest and WAL-G need WAL archiving for consistent backups, so their totals include it; their backups alone are reported too |
+| 3 | Time to undo a drop, against a full restore | Every tool protects the dataset, a load runs for 2 minutes, then `DROP TABLE pgbench_accounts` (the largest table) or the `usertable` collection, and writes go on elsewhere for 2 minutes. Then each tool brings the data back, timed from the command's start until the table can be queried: pentym with `restore --before-event`, which keeps the later writes; the baseline by restoring its last dump into a new database; pgBackRest and WAL-G by point-in-time recovery into a new data directory; PBM by point-in-time restore in place |
+| 4 | Database overhead | Throughput and p50 and p99 latency of `pgbench` (TPC-B-like, 16 clients) or a YCSB workload A (half reads, half updates, 16 clients), for 5 minutes, at 50 GB: with nothing running; with pentym's agent capturing; capturing while base backups run back to back, unthrottled and at `max_rate: 50MB/s`; and while each other tool's backups run back to back |
+| 5 | Capture lag | pentym's agent capturing while a fixed-rate write load runs, at 500, 2,000 and 8,000 transactions or updates per second. Postgres: `flush_lag` of pentym's walsender, sampled every second; pentym confirms WAL only once it is stored in the repository, so this is how long a change waits to be safe. MongoDB: the newest oplog entry's time against the newest stored batch's last entry, read from its key in the bucket, every second |
+
+Each measurement runs 3 times; the published figure is the median, with the minimum and maximum beside it in the summary.
+
+**Datasets.** Postgres: `pgbench -i` at the scale for about 10, 50 or 100 GB (the measured size is recorded). MongoDB: a seeded YCSB-style `usertable` of documents with ten 100-byte fields. Churn and documents come from fixed seeds, so every run sees the same data.
+
+**Tools.**
+
+| Tool | Version | Configuration |
+| --- | --- | --- |
+| pentym | the commit under test | [configs/pentym.yaml.tmpl](configs/pentym.yaml.tmpl): the minimal roles from `pentym init --print-sql` and `--print-mongo`, an agent key slot, side instances from the server's own binaries |
+| Baseline | `pg_dump` 17 / `mongodump` | `pg_dump \| gzip \| upload` or `mongodump --archive \| gzip \| upload`, as a cron job would run them; the upload streams in 16 MiB parts and is measured with the rest |
+| pgBackRest | 2.60 (PGDG) | [configs/pgbackrest.conf.tmpl](configs/pgbackrest.conf.tmpl): block incremental with bundling, zstd, asynchronous archiving, 4 processes; full first, then incremental |
+| WAL-G | 3.0.10 | [configs/walg.env.tmpl](configs/walg.env.tmpl): zstd, delta backups up to 6 steps, 4 upload workers |
+| Percona Backup for MongoDB | 2.17 | [configs/pbm.yaml.tmpl](configs/pbm.yaml.tmpl): logical backups and point-in-time recovery, zstd |
+
+The reference tools are configured as their documentation recommends for this kind of deployment. If you know a better configuration for any of them, open an issue or a pull request against its file: we will rerun and publish the change.
+
+## The machine
+
+| | |
+| --- | --- |
+| Instance | AWS `i4i.2xlarge`: 8 vCPU, 64 GB, 1 × 1,875 GB local NVMe |
+| OS | Ubuntu 24.04 LTS |
+| Storage | One S3 bucket in the instance's region; credentials from the instance role |
+| Servers | Postgres 17 (PGDG) with [configs/postgresql.conf](configs/postgresql.conf), and MongoDB 8.0 as a one-member replica set with [configs/mongod.conf](configs/mongod.conf), both on the NVMe disk |
+
+Each run records the actual hardware and every version in `environment.json` beside its results.
+
+## Running it
+
+1. Create an S3 bucket in a region, with no versioning and no lifecycle rules, and an IAM role for EC2 that allows `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject` and `s3:AbortMultipartUpload` on it.
+2. Launch an `i4i.2xlarge` with Ubuntu 24.04 in that region, with the role.
+3. On it:
+
+   ```sh
+   git clone https://github.com/HakeemTheEmperor/pentymento && cd pentymento
+   sudo BENCH_NVME=/dev/nvme1n1 bash bench/bootstrap.sh
+   cp bench/bench.env.example bench/bench.env   # set BENCH_S3_BUCKET and BENCH_S3_REGION
+   sudo make bench-setup
+   sudo make bench SCALE=small BENCH_OUT=/tmp/check   # minutes: checks every scenario
+   sudo make bench                                     # the full run
+   ```
+
+   `lsblk` shows the instance-store device; it is erased. The full run takes about a day; run it in `tmux` or `screen`. `BENCHARGS="--metrics 2 --engines postgres"` runs part of it.
+4. Copy the results directory (`bench/results/<date>-full`) back, run `make bench-report`, and commit the directory, its `summary.md` and the README.
+
+Or register the instance as a GitHub self-hosted runner with the label `pentym-bench`, after steps 1 to 3's bootstrap and `bench/bench.env`, and start the `bench` workflow with `where: machine`: it runs the same commands and uploads the results directory as an artifact.
+
+To check the harness without AWS, on any Ubuntu 24.04 with Docker, `sudo bash bench/smoke.sh` starts a local MinIO over TLS and writes `bench/bench.env` for it; then `sudo make bench-setup bench SCALE=small`. The `bench` workflow does exactly this every night on GitHub's runner, and fails if any scenario fails.
+
+## Results
+
+[results/](results/README.md) holds every published run: `environment.json` (the machine and versions), `raw.jsonl` (one line per measurement, every run, failures included), `summary.md` (every tool, with ranges) and `logs/`.
+
+## Microbenchmarks
+
+`make bench-micro` runs Go microbenchmarks of the chunker, chunk IDs, compression, chunk encryption, key wrapping and pack encoding. CI runs them on every pull request for the base and the head and compares them with `benchstat`; a time regression over 10% is flagged.
+
+## Limitations
+
+- One machine type, one region, one run of the harness at a time. Other hardware, network distances to the bucket and storage providers will give other numbers.
+- Postgres and MongoDB run on the same machine as the tools, so tools and databases compete for CPU, memory and disk, as they do in the all-on-one-host setup.
+- pgbench's TPC-B-like workload and YCSB workload A are synthetic; your write rate and row sizes decide what you see.
+- Peak memory through `getrusage` counts the largest single process among a command and its children, not their sum.
+- PBM runs logical backups: MongoDB Community has no hot physical backup.
+- Capture lag on MongoDB has a resolution of one second, from oplog timestamps.
+- Undo times include starting the side instance or the restored server, but not the time to notice the drop.
