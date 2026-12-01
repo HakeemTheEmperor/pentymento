@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -159,6 +160,13 @@ func tail(s string, n int) string {
 	return s
 }
 
+// final is an error that ends a wait at once: what it waits for can no
+// longer happen.
+type final struct{ error }
+
+// stopWaiting marks err as final for waitFor.
+func stopWaiting(err error) error { return final{err} }
+
 // waitFor calls check every interval until it returns nil, for at most
 // limit. A wait is never silent: it logs what it waits for, every minute
 // what still stands in the way, and on timeout the last reason.
@@ -171,6 +179,10 @@ func waitFor(ctx context.Context, what string, limit, interval time.Duration, ch
 		if err == nil {
 			logf("  ready after %s", time.Since(start).Round(time.Second))
 			return nil
+		}
+		var stop final
+		if errors.As(err, &stop) {
+			return fmt.Errorf("waiting for %s: %w", what, stop.error)
 		}
 		now := time.Now()
 		if now.After(deadline) {

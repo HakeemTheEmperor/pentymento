@@ -38,13 +38,15 @@ type Scale struct {
 	// restore to before it (metric 3) before the harness records a
 	// failure.
 	ReadyLimit time.Duration
+	// UndoLimit is how long one tool's undo may take (metric 3).
+	UndoLimit time.Duration
 }
 
 var scales = map[string]Scale{
 	"full": {Name: "full", SizesGB: []float64{10, 50, 100}, ChurnGB: 10, Days: 30, LoadGB: 50,
-		Duration: 5 * time.Minute, Clients: 16, Rates: []int{500, 2000, 8000}, Settle: 2 * time.Minute, ReadyLimit: 30 * time.Minute},
+		Duration: 5 * time.Minute, Clients: 16, Rates: []int{500, 2000, 8000}, Settle: 2 * time.Minute, ReadyLimit: 30 * time.Minute, UndoLimit: 6 * time.Hour},
 	"small": {Name: "small", SizesGB: []float64{0.1}, ChurnGB: 0.1, Days: 3, LoadGB: 0.1,
-		Duration: 20 * time.Second, Clients: 4, Rates: []int{50, 200}, Settle: 15 * time.Second, ReadyLimit: 5 * time.Minute},
+		Duration: 20 * time.Second, Clients: 4, Rates: []int{50, 200}, Settle: 15 * time.Second, ReadyLimit: 5 * time.Minute, UndoLimit: 10 * time.Minute},
 }
 
 // Engines and tools the harness knows.

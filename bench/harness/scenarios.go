@@ -243,7 +243,9 @@ func undoDrop(ctx context.Context, e *Env, engine string, gb float64, size int64
 	for _, t := range undoable {
 		r := Record{Metric: mUndo, Engine: engine, Tool: t.Name(), SizeGB: gb, Run: run}
 		logf("%s: undoing the drop", t.Name())
-		m, err := t.Undo(ctx, e, engine, prefixes[t.Name()], d)
+		uctx, cancel := context.WithTimeout(ctx, e.C.Scale.UndoLimit)
+		m, err := t.Undo(uctx, e, engine, prefixes[t.Name()], d)
+		cancel()
 		if err != nil {
 			e.fail(r, err)
 			continue

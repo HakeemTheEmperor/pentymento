@@ -425,7 +425,7 @@ func (t *pgbackrestTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) 
 	if err != nil {
 		return m, err
 	}
-	if err := startRestoredPG(ctx, e.C.PGBin, dir, nil, d.Object); err != nil {
+	if err := startRestoredPG(ctx, e.C.PGBin, dir, nil, d.Object, e.C.Scale.UndoLimit); err != nil {
 		return m, err
 	}
 	m.Seconds = time.Since(begin).Seconds()
@@ -483,6 +483,9 @@ func (*walgTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
 func (t *walgTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measure, error) {
 	dir := filepath.Join(e.C.Data, "pgrestore")
 	stopRestoredPG(ctx, e.C.PGBin, dir)
+	if _, err := must(ctx, Cmd{Name: "install", Args: []string{"-d", "-m", "0700", "-o", "postgres", "-g", "postgres", dir}}); err != nil {
+		return Measure{}, err
+	}
 	defer stopRestoredPG(context.WithoutCancel(ctx), e.C.PGBin, dir)
 	begin := time.Now()
 	_, m, err := run(ctx, Cmd{Name: walgWrapper, Args: []string{"backup-fetch", dir, "LATEST"}, User: "postgres"})
@@ -494,7 +497,7 @@ func (t *walgTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measu
 	}
 	rec := []string{"restore_command = '" + walgWrapper + " wal-fetch %f %p'",
 		"recovery_target_time = '" + d.Before.UTC().Format("2006-01-02 15:04:05.000000+00") + "'", "recovery_target_action = 'promote'"}
-	if err := startRestoredPG(ctx, e.C.PGBin, dir, rec, d.Object); err != nil {
+	if err := startRestoredPG(ctx, e.C.PGBin, dir, rec, d.Object, e.C.Scale.UndoLimit); err != nil {
 		return m, err
 	}
 	m.Seconds = time.Since(begin).Seconds()

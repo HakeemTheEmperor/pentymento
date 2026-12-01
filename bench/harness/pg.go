@@ -224,10 +224,16 @@ func quoteSQL(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") +
 // startRestoredPG starts a Postgres restored into dir by a reference tool,
 // on its own port with a minimal configuration (the bench cluster keeps
 // its configuration in /etc, so a restored data directory has none), and
-// waits until it has finished recovery and the table is back.
-func startRestoredPG(ctx context.Context, pgBin, dir string, recovery []string, table string) error {
-	conf := []string{"port = 5444", "listen_addresses = ''", "unix_socket_directories = '/tmp'", "shared_buffers = 4GB",
-		"archive_mode = off", "max_wal_senders = 0", "wal_level = replica"}
+// waits, for at most limit, until it has finished recovery and the table
+// is back. Hot standby is off: recovery then needs no limits as large as
+// the bench cluster's, and the server opens only once it is promoted.
+func startRestoredPG(ctx context.Context, pgBin, dir string, recovery []string, table string, limit time.Duration) error {
+	buffers, err := psql(ctx, "postgres", "SHOW shared_buffers")
+	if err != nil {
+		return err
+	}
+	conf := []string{"port = 5444", "listen_addresses = ''", "unix_socket_directories = '/tmp'", "shared_buffers = " + buffers,
+		"archive_mode = off", "hot_standby = off", "wal_level = replica"}
 	conf = append(conf, recovery...)
 	if err := writeAs(ctx, "postgres", filepath.Join(dir, "postgresql.conf"), strings.Join(conf, "\n")+"\n"); err != nil {
 		return err
@@ -235,22 +241,38 @@ func startRestoredPG(ctx context.Context, pgBin, dir string, recovery []string, 
 	if err := writeAs(ctx, "postgres", filepath.Join(dir, "pg_hba.conf"), "local all all trust\n"); err != nil {
 		return err
 	}
-	if _, err := must(ctx, Cmd{Name: filepath.Join(pgBin, "pg_ctl"), Args: []string{"-D", dir, "-l", filepath.Join(dir, "restore.log"), "-w", "-t", "86400", "start"}, User: "postgres"}); err != nil {
-		return err
+	log := filepath.Join(dir, "restore.log")
+	if _, err := must(ctx, Cmd{Name: filepath.Join(pgBin, "pg_ctl"), Args: []string{"-D", dir, "-l", log, "-W", "start"}, User: "postgres"}); err != nil {
+		return fmt.Errorf("%w; the server's log ends: %s", err, logTail(log))
 	}
 	q := func(sql string) string {
 		out, _ := must(ctx, Cmd{Name: "psql", Args: []string{"-X", "-At", "-h", "/tmp", "-p", "5444", "-d", "bench", "-c", sql}, User: "postgres"})
 		return out
 	}
-	return waitFor(ctx, "the restored server to finish recovery", 24*time.Hour, time.Second, func() error {
+	started := time.Now()
+	return waitFor(ctx, "the restored server to finish recovery", limit, time.Second, func() error {
+		// pg_ctl status exits 3 once the server is gone; a few seconds
+		// of grace cover the moment before it writes its pid file.
+		if _, err := must(ctx, Cmd{Name: filepath.Join(pgBin, "pg_ctl"), Args: []string{"-D", dir, "status"}, User: "postgres"}); err != nil && time.Since(started) > 10*time.Second {
+			return stopWaiting(fmt.Errorf("the restored server stopped; its log ends: %s", logTail(log)))
+		}
 		if q("SELECT pg_is_in_recovery()") != "f" {
-			return errors.New("still in recovery (" + filepath.Join(dir, "restore.log") + ")")
+			return errors.New("still recovering; its log ends: " + logTail(log))
 		}
 		if q("SELECT to_regclass('"+table+"') IS NOT NULL") != "t" {
 			return errors.New(table + " is not there yet")
 		}
 		return nil
 	})
+}
+
+// logTail is the end of a server log, for an error.
+func logTail(path string) string {
+	b, err := os.ReadFile(path) // #nosec G304 -- the restored server's own log
+	if err != nil {
+		return "(no log: " + err.Error() + ")"
+	}
+	return tail(string(b), 600)
 }
 
 // stopRestoredPG stops a restored server and removes its directory.
