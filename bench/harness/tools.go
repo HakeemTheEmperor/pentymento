@@ -339,7 +339,10 @@ func (t *baselineTool) Undo(ctx context.Context, e *Env, engine, prefix string, 
 		if err != nil {
 			return Measure{}, err
 		}
-		script = fmt.Sprintf("%s | gunzip | mongorestore --quiet --uri %q --config %s --archive --drop --nsFrom 'ycsb.*' --nsTo 'ycsb_restore.*'", down, mongoToolsURI, cfg)
+		// The dump holds every database but local, admin too (users, and
+		// PBM's own collections): restore only ycsb, so --drop cannot roll
+		// those back to the time of the dump.
+		script = fmt.Sprintf("%s | gunzip | mongorestore --quiet --uri %q --config %s --archive --drop --nsInclude 'ycsb.*' --nsFrom 'ycsb.*' --nsTo 'ycsb_restore.*'", down, mongoToolsURI, cfg)
 	}
 	_, m, err := run(ctx, Cmd{Name: script, Shell: true})
 	return m, err
@@ -577,12 +580,54 @@ func (t *pbmTool) Prepare(ctx context.Context, e *Env, _, prefix string, _ Optio
 }
 
 // Backup takes a logical backup. The work happens in pbm-agent, so its
-// memory is sampled while it runs.
+// memory is sampled while it runs. pbm sends the backup to the agent and
+// then only waits, so ending pbm leaves the backup running: when ctx ends
+// it, the backup is cancelled too, before the next measurement starts.
 func (t *pbmTool) Backup(ctx context.Context, e *Env, _, _ string) (Measure, error) {
 	s := sampleRSS(ctx, "pbm-agent")
 	_, m, err := t.run(ctx, e, "backup", "--wait")
 	m.PeakRSS = s.Peak()
+	if err != nil && ctx.Err() != nil {
+		if cerr := t.cancelBackup(context.WithoutCancel(ctx), e); cerr != nil {
+			logf("pbm: cancelling the interrupted backup: %v", cerr)
+		}
+	}
 	return m, err
+}
+
+// cancelBackup cancels PBM's running backup and waits until it stops.
+func (t *pbmTool) cancelBackup(ctx context.Context, e *Env) error {
+	if _, _, err := t.run(ctx, e, "cancel-backup"); err != nil {
+		return err
+	}
+	return waitFor(ctx, "PBM's cancelled backup to stop", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
+		out, _, err := t.run(ctx, e, "status", "--out=json")
+		if err != nil {
+			return err
+		}
+		op, err := pbmRunning(out)
+		if err != nil {
+			return err
+		}
+		if op == "backup" {
+			return errors.New("pbm status still shows a backup running")
+		}
+		return nil
+	})
+}
+
+// pbmRunning is the type of the operation pbm status --out=json shows
+// running ("backup", "restore"…), or "" when none is.
+func pbmRunning(statusJSON string) (string, error) {
+	var st struct {
+		Running struct {
+			Type string `json:"type"`
+		} `json:"running"`
+	}
+	if err := json.Unmarshal([]byte(statusJSON), &st); err != nil {
+		return "", fmt.Errorf("pbm status printed something other than its JSON (%w): %s", err, tail(statusJSON, 300))
+	}
+	return st.Running.Type, nil
 }
 
 func (t *pbmTool) Protect(ctx context.Context, e *Env, engine, prefix string) (func() error, error) {
@@ -623,7 +668,7 @@ func pbmCovers(statusJSON string, t time.Time) bool {
 						Start int64 `json:"start"`
 						End   int64 `json:"end"`
 					} `json:"range"`
-				} `json:"ranges"`
+				} `json:"pitrChunks"`
 			} `json:"pitrChunks"`
 		} `json:"backups"`
 	}

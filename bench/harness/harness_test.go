@@ -108,9 +108,25 @@ func TestProcAndKeys(t *testing.T) {
 }
 
 func TestPBMCovers(t *testing.T) {
-	st := `{"backups":{"pitrChunks":{"ranges":[{"range":{"start":1700000000,"end":1700000600}}]}}}`
+	// The shape of pbm status --out=json: storageStat, pitrRanges and
+	// pitrRange in PBM's cmd/pbm, oplog.Timeline in pbm/oplog.
+	st := `{"backups":{"type":"S3","snapshot":[],"pitrChunks":{"pitrChunks":[{"range":{"start":1700000000,"end":1700000600}}],"size":1024}}}`
 	if !pbmCovers(st, time.Unix(1700000300, 0)) || pbmCovers(st, time.Unix(1700000700, 0)) || pbmCovers("{", time.Now()) {
 		t.Error("pbmCovers")
+	}
+}
+
+func TestPBMRunning(t *testing.T) {
+	for in, want := range map[string]string{
+		`{"running":{}}`: "",
+		`{"running":{"type":"backup","opID":"6650","name":"2026-12-01T14:49:42Z","startTS":1796136582,"status":"snapshot backup"}}`: "backup",
+	} {
+		if got, err := pbmRunning(in); err != nil || got != want {
+			t.Errorf("pbmRunning(%s) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	if _, err := pbmRunning("{"); err == nil {
+		t.Error("pbmRunning accepted broken JSON")
 	}
 }
 
