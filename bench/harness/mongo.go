@@ -144,7 +144,11 @@ func churnMongo(ctx context.Context, cl *mongo.Client, n, day int) error {
 // in total when rate > 0, and reports throughput and latency.
 func mongoWorkload(ctx context.Context, cl *mongo.Client, n int, d time.Duration, clients, rate int, writeOnly bool) (Load, error) {
 	coll := cl.Database(mongoDB).Collection(mongoColl)
-	ctx, cancel := context.WithTimeout(ctx, d)
+	// window ends the loop; the operations run on ctx. The driver turns a
+	// context's deadline into the server's maxTimeMS, so an operation sent
+	// just before the window closes would fail at the server, before the
+	// window's context reports it is done, and count as an error.
+	window, cancel := context.WithTimeout(ctx, d)
 	defer cancel()
 	var mu sync.Mutex
 	var lat []float64
@@ -164,13 +168,13 @@ func mongoWorkload(ctx context.Context, cl *mongo.Client, n int, d time.Duration
 				tick = time.NewTicker(time.Duration(float64(time.Second) * float64(clients) / float64(rate)))
 				defer tick.Stop()
 			}
-			for ctx.Err() == nil {
+			for window.Err() == nil {
 				if tick != nil {
 					select {
-					case <-ctx.Done():
+					case <-window.Done():
 					case <-tick.C:
 					}
-					if ctx.Err() != nil {
+					if window.Err() != nil {
 						break
 					}
 				}
@@ -203,6 +207,9 @@ func mongoWorkload(ctx context.Context, cl *mongo.Client, n int, d time.Duration
 		}()
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return Load{}, err
+	}
 	if firstErr != nil {
 		return Load{}, fmt.Errorf("the workload: %w", firstErr)
 	}
