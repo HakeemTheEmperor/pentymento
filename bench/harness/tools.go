@@ -688,8 +688,20 @@ func (t *pbmTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measur
 	if _, _, err := t.run(ctx, e, "config", "--set", "pitr.enabled=false"); err != nil {
 		return Measure{}, err
 	}
-	_, m, err := t.run(ctx, e, "restore", "--time="+d.Before.UTC().Format("2006-01-02T15:04:05"), "--wait")
-	return m, err
+	out, m, err := t.run(ctx, e, "restore", "--time="+d.Before.UTC().Format("2006-01-02T15:04:05"), "--wait")
+	if err != nil {
+		return m, err
+	}
+	// pbm has returned success without restoring anything: the dropped
+	// collection must be back.
+	names, err := e.Mongo.Database(mongoDB).ListCollectionNames(ctx, map[string]any{"name": mongoColl})
+	if err != nil {
+		return m, err
+	}
+	if len(names) == 0 {
+		return m, fmt.Errorf("pbm restore finished, but %s is not back; pbm printed: %s", d.Object, tail(out, 1000))
+	}
+	return m, nil
 }
 
 func (t *pbmTool) Cleanup(ctx context.Context, e *Env, _, _ string) error {
