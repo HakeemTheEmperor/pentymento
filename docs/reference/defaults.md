@@ -19,6 +19,7 @@ Every value pentym uses when you set nothing, in one place. Values you can chang
 | [`uri`](config.md#keys) (MongoDB) | `mongodb://localhost:27017` |
 | [`slot`](config.md#keys) (Postgres) | `pentym_` and the target name, with `-` turned into `_` |
 | [`max_rate`](config.md#keys) | No cap; `init` sets `50MB/s` when pentym runs on the database host |
+| [`fast_checkpoint`](config.md#keys) (Postgres) | `false`: base backups wait for a spread checkpoint |
 | [`timezone`](config.md#schedules) | `UTC` |
 | [`schedule.*`](config.md#schedules) | None: the agent runs no job; `init` sets `backup: daily 02:00` when you choose the agent |
 | [`canary.enabled`](config.md#keys), `canary.interval` | Off; 60 s when on, at least 10 s |

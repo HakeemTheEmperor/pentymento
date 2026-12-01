@@ -245,6 +245,13 @@ type Target struct {
 	// (PRD 4.3); empty means no cap. See ParseRate.
 	MaxRate string `yaml:"max_rate"`
 
+	// FastCheckpoint makes a Postgres base backup ask for an immediate
+	// checkpoint, so it starts at once at the cost of a burst of writes;
+	// by default the checkpoint is spread, as pg_basebackup's is, and a
+	// backup on a busy server may wait up to checkpoint_timeout times
+	// checkpoint_completion_target before it starts.
+	FastCheckpoint bool `yaml:"fast_checkpoint"`
+
 	// Schedule is when the agent runs the target's jobs (PRD 7.9).
 	Schedule Schedule `yaml:"schedule"`
 	// Timezone is the IANA time zone the schedule's times of day are in,
@@ -575,6 +582,9 @@ func (t Target) validateConnection(name string) error {
 		}
 		if t.Port != 0 {
 			return fmt.Errorf("target %s: port is for postgres targets; a mongodb target sets its connection in uri", name)
+		}
+		if t.FastCheckpoint {
+			return fmt.Errorf("target %s: fast_checkpoint is for postgres targets; mongodb has no checkpoint to wait for", name)
 		}
 		return validateMongoURI(name, t.URI)
 	}

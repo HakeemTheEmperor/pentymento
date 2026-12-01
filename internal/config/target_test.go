@@ -133,6 +133,7 @@ targets:
 	for _, tt := range []struct{ engine, yaml, want string }{
 		{"postgres", "slot: Pentym-Slot", `target t: slot must be 1-63 lowercase letters, digits and underscores, not "Pentym-Slot"`},
 		{"mongodb", "slot: s1", "target t: slot is for postgres targets; a mongodb target sets its connection in uri"},
+		{"mongodb", "fast_checkpoint: true", "target t: fast_checkpoint is for postgres targets; mongodb has no checkpoint to wait for"},
 	} {
 		dir := files(t, map[string]string{"config.yaml": "targets:\n  t:\n    engine: " + tt.engine + "\n    " + tt.yaml + "\n"})
 		_, err := Load(filepath.Join(dir, "config.yaml"), nil)

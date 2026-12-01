@@ -31,6 +31,9 @@ targets:
     port: 5432
     database: bench
     sslmode: disable
+    # As pgBackRest's start-fast=y and WAL-G's backups, so all three
+    # start their base backups at once.
+    fast_checkpoint: true
 {{- if .MaxRate}}
     max_rate: {{.MaxRate}}
 {{- end}}

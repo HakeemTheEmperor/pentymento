@@ -22,7 +22,7 @@ Each measurement runs 3 times; the published figure is the median, with the mini
 
 | Tool | Version | Configuration |
 | --- | --- | --- |
-| pentym | the commit under test | [configs/pentym.yaml.tmpl](configs/pentym.yaml.tmpl): the minimal roles from `pentym init --print-sql` and `--print-mongo`, an agent key slot, side instances from the server's own binaries |
+| pentym | the commit under test | [configs/pentym.yaml.tmpl](configs/pentym.yaml.tmpl): the minimal roles from `pentym init --print-sql` and `--print-mongo`, an agent key slot, `fast_checkpoint: true` as pgBackRest's `start-fast` and WAL-G, side instances from the server's own binaries |
 | Baseline | `pg_dump` 17 / `mongodump` | `pg_dump \| gzip \| upload` or `mongodump --archive \| gzip \| upload`, as a cron job would run them; the upload streams in 16 MiB parts and is measured with the rest |
 | pgBackRest | 2.60 (PGDG) | [configs/pgbackrest.conf.tmpl](configs/pgbackrest.conf.tmpl): block incremental with bundling, zstd, asynchronous archiving, 4 processes; full first, then incremental |
 | WAL-G | 3.0.10 | [configs/walg.env.tmpl](configs/walg.env.tmpl): zstd, delta backups up to 6 steps, 4 upload workers |
