@@ -1,0 +1,61 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+
+# pentym's config for one benchmark repository, filled in by the harness.
+# The target connects over TCP with the minimal roles pentym init prints;
+# side instances use the server's own binaries.
+repository:
+  s3:
+    bucket: {{.Bucket}}
+    prefix: {{.Prefix}}
+    region: {{.Region}}
+{{- if .Endpoint}}
+    endpoint: {{.Endpoint}}
+{{- end}}
+{{- if .PathStyle}}
+    path_style: true
+{{- end}}
+  key: file:{{.Secrets}}/agent
+instance_provider: [local]
+work_dir: {{.Work}}
+tools:
+  postgres: [{{.PGBin}}]
+  mongodb: [/usr/bin]
+agent:
+  health_listen: 127.0.0.1:9187
+targets:
+{{- if eq .Engine "postgres"}}
+  bench-pg:
+    engine: postgres
+    host: 127.0.0.1
+    port: 5432
+    database: bench
+    sslmode: disable
+{{- if .MaxRate}}
+    max_rate: {{.MaxRate}}
+{{- end}}
+    credentials:
+      backup:
+        user: pentym_backup
+        password: file:{{.Secrets}}/pg-backup
+      replication:
+        user: pentym_repl
+        password: file:{{.Secrets}}/pg-repl
+      restore:
+        user: pentym_restore
+        password: file:{{.Secrets}}/pg-restore
+{{- else}}
+  bench-mg:
+    engine: mongodb
+    uri: mongodb://127.0.0.1:27017/?directConnection=true
+{{- if .MaxRate}}
+    max_rate: {{.MaxRate}}
+{{- end}}
+    credentials:
+      backup:
+        user: pentym_backup
+        password: file:{{.Secrets}}/mg-backup
+      restore:
+        user: pentym_restore
+        password: file:{{.Secrets}}/mg-restore
+{{- end}}

@@ -26,8 +26,15 @@ LICENSE_EXCEPTIONS ?= github.com/zeebo/blake3 github.com/kardianos/service
 # checked too.
 TAGS ?= integration
 
-# Extra flags for `make bench`, such as -count=6 -benchtime=200ms.
+# Extra flags for `make bench-micro`, such as -count=6 -benchtime=200ms.
 BENCHFLAGS ?=
+
+# The macro benchmarks: their scale (full or small), the data disk, where
+# results go, and extra harness flags such as --metrics 1,2.
+SCALE ?= full
+BENCH_DATA ?= /mnt/nvme
+BENCH_OUT ?= bench/results/$(shell date -u +%Y-%m-%d)-$(SCALE)
+BENCHARGS ?=
 
 # Commit range checked by `make commits`.
 RANGE ?= origin/main..HEAD
@@ -40,7 +47,7 @@ BASE ?= origin/main
 # with it.
 RACE ?= $(if $(filter 1,$(shell $(GO) env CGO_ENABLED)),-race,)
 
-.PHONY: test test-integration bench benchstat lint brand leaktest commits messages licenses vulncheck gosec
+.PHONY: test test-integration bench bench-micro bench-setup bench-build bench-report benchstat lint brand leaktest commits messages licenses vulncheck gosec
 
 ## test: unit tests (no Docker needed)
 test:
@@ -52,9 +59,32 @@ test:
 test-integration:
 	$(GO) test $(RACE) -tags integration -timeout 30m ./...
 
-## bench: microbenchmarks
-bench:
+## bench-micro: microbenchmarks (chunker, chunk IDs, compression,
+## encryption, packs), compared in CI with benchstat
+bench-micro:
 	$(GO) test -run '^$$' -bench . -benchmem $(BENCHFLAGS) ./...
+
+## bench: the macro benchmarks (PRD 10.3), as root on the machine
+## bench/bootstrap.sh prepared, with the bucket in bench/bench.env. Hours
+## at SCALE=full; SCALE=small checks every scenario in minutes. Results go
+## to BENCH_OUT; then run make bench-report. See bench/README.md.
+bench: bench-build
+	set -a && . ./bench/bench.env && set +a && $(BENCH_DATA)/bench/harness run --scale $(SCALE) --out $(BENCH_OUT) $(BENCHARGS)
+
+## bench-setup: create the databases' roles and users for the benchmarks
+## (once, after bench/bootstrap.sh)
+bench-setup: bench-build
+	set -a && . ./bench/bench.env && set +a && $(BENCH_DATA)/bench/harness setup
+
+bench-build:
+	$(GO) build -o $(BENCH_DATA)/bench/pentym ./cmd/pentym
+	$(GO) build -o $(BENCH_DATA)/bench/harness ./bench/harness
+	chmod 0755 $(BENCH_DATA)/bench/pentym $(BENCH_DATA)/bench/harness
+
+## bench-report: write each result's summary.md and README's "By the
+## numbers" from bench/results
+bench-report:
+	$(GO) run ./bench/harness report
 
 ## benchstat: compare benchmark results OLD and NEW; time regressions over
 ## 10% are flagged as warnings

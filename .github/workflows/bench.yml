@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+
+# Macro benchmarks (PRD 10.3, Build Order C34). The smoke job runs every
+# scenario at small scale against a local MinIO each night, so the harness
+# keeps working. The measure job runs the published configuration on a
+# self-hosted runner on the documented machine (bench/README.md), by hand
+# and before releases; its results are committed with make bench-report.
+
+name: bench
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+    inputs:
+      where:
+        description: "smoke (GitHub's runner, small scale, local MinIO) or machine (the self-hosted benchmark machine)"
+        type: choice
+        options: [smoke, machine]
+        default: smoke
+      scale:
+        description: "machine only: full (the published configuration) or small"
+        default: full
+      args:
+        description: "extra harness flags, such as --metrics 1,2"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: harness at small scale
+    if: github.event_name == 'schedule' || inputs.where == 'smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: bootstrap the machine
+        run: sudo bash bench/bootstrap.sh
+      - name: a local bucket
+        run: sudo bash bench/smoke.sh
+      - name: roles and users
+        run: sudo make bench-setup
+      - name: run every scenario
+        run: sudo make bench SCALE=small BENCH_OUT="$RUNNER_TEMP/smoke"
+      - name: the report renders
+        run: |
+          sudo chown -R "$USER" "$RUNNER_TEMP/smoke"
+          go run ./bench/harness report --in "$RUNNER_TEMP/smoke" --readme ""
+          test -s "$RUNNER_TEMP/smoke/summary.md"
+          cat "$RUNNER_TEMP/smoke/summary.md" >>"$GITHUB_STEP_SUMMARY"
+          ! grep -q '"failure"' "$RUNNER_TEMP/smoke/raw.jsonl"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bench-smoke
+          path: ${{ runner.temp }}/smoke
+
+  measure:
+    name: measure on the benchmark machine
+    if: github.event_name == 'workflow_dispatch' && inputs.where == 'machine'
+    runs-on: [self-hosted, pentym-bench]
+    timeout-minutes: 4320
+    steps:
+      - uses: actions/checkout@v7
+      - name: run
+        env:
+          SCALE: ${{ inputs.scale }}
+          ARGS: ${{ inputs.args }}
+        run: |
+          case "$SCALE" in full|small) ;; *) echo "scale must be full or small" >&2; exit 1 ;; esac
+          out="bench/results/$(date -u +%Y-%m-%d)-$SCALE"
+          echo "OUT=$out" >>"$GITHUB_ENV"
+          sudo make bench-setup
+          sudo make bench SCALE="$SCALE" BENCH_OUT="$out" BENCHARGS="$ARGS"
+          sudo chown -R "$USER" "$out"
+          go run ./bench/harness report --in "$out" --readme ""
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: bench-results
+          path: ${{ env.OUT }}

@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+
+# Percona Backup for MongoDB for the benchmarks, per its documentation:
+# logical backups (MongoDB Community has no hot backup) and point-in-time
+# recovery to an S3 bucket, zstd compression. The oplog is saved every
+# minute rather than every 10 so the benchmark need not wait; restore
+# times are measured after it. Corrections are welcome: see bench/README.md.
+storage:
+  type: s3
+  s3:
+    region: {{.Region}}
+    bucket: {{.Bucket}}
+    prefix: {{.Prefix}}
+{{- if .Endpoint}}
+    endpointUrl: {{.Endpoint}}
+    forcePathStyle: true
+{{- end}}
+{{- if .AccessKey}}
+    credentials:
+      access-key-id: {{.AccessKey}}
+      secret-access-key: {{.SecretKey}}
+{{- end}}
+pitr:
+  enabled: false
+  oplogSpanMin: 1
+  compression: zstd
+backup:
+  compression: zstd

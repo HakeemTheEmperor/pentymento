@@ -34,3 +34,6 @@ go.work.sum
 
 # Failure files written by pgregory.net/rapid property tests
 testdata/rapid/
+
+# Benchmark machine settings (bench/bench.env.example)
+bench/bench.env
