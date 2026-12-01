@@ -43,6 +43,8 @@ type Drop struct {
 	Before time.Time
 	// Object is the dropped table or db.collection.
 	Object string
+	// WAL is the Postgres WAL file that holds the drop.
+	WAL string
 }
 
 // Options vary a tool's configuration.
@@ -203,10 +205,15 @@ func (t *pentymTool) Protect(ctx context.Context, e *Env, engine, prefix string)
 	if err != nil {
 		return nil, err
 	}
-	err = waitFor(ctx, "the agent's first base backup", 12*time.Hour, 5*time.Second, func() bool {
+	err = waitFor(ctx, "the agent's first base backup", 12*time.Hour, 5*time.Second, func() error {
 		m := agentMetrics(ctx)
-		return strings.Contains(m, `pentym_lease_held{target="`+target(engine)+`"} 1`) &&
-			strings.Contains(m, `pentym_last_success_timestamp_seconds{job="backup"`)
+		if !strings.Contains(m, `pentym_lease_held{target="`+target(engine)+`"} 1`) {
+			return errors.New("the agent does not hold the capture lease yet")
+		}
+		if !strings.Contains(m, `pentym_last_success_timestamp_seconds{job="backup"`) {
+			return errors.New("no base backup has finished yet")
+		}
+		return nil
 	})
 	if err != nil {
 		_ = stop()
@@ -230,20 +237,20 @@ func (t *pentymTool) event(ctx context.Context, e *Env, engine, prefix string, d
 	}
 	var l eventList
 	if err := json.Unmarshal([]byte(out), &l); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("pentym events printed something other than its JSON (%w): %s", err, tail(out, 300))
 	}
 	for _, ev := range l.Events {
 		if strings.HasSuffix(ev.Object, d.Object) || strings.HasPrefix(ev.Object, "public."+d.Object+" ") {
 			return ev.Number, nil
 		}
 	}
-	return 0, errors.New("no event yet")
+	return 0, fmt.Errorf("none of the %d events listed so far is the drop of %s", len(l.Events), d.Object)
 }
 
 func (t *pentymTool) Ready(ctx context.Context, e *Env, engine, prefix string, d Drop) error {
-	return waitFor(ctx, "pentym's event for the drop", 30*time.Minute, 5*time.Second, func() bool {
+	return waitFor(ctx, "pentym's event for the drop", e.C.Scale.ReadyLimit, 5*time.Second, func() error {
 		_, err := t.event(ctx, e, engine, prefix, d)
-		return err == nil
+		return err
 	})
 }
 
@@ -401,8 +408,8 @@ func (t *pgbackrestTool) Protect(ctx context.Context, e *Env, engine, prefix str
 
 // Ready switches WAL and waits until the segment holding the drop is
 // archived.
-func (*pgbackrestTool) Ready(ctx context.Context, _ *Env, _, _ string, _ Drop) error {
-	return waitArchived(ctx)
+func (*pgbackrestTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
+	return waitArchived(ctx, d, e.C.Scale.ReadyLimit)
 }
 
 func (t *pgbackrestTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measure, error) {
@@ -469,8 +476,8 @@ func (t *walgTool) Protect(ctx context.Context, e *Env, engine, prefix string) (
 	return func() error { return nil }, err
 }
 
-func (*walgTool) Ready(ctx context.Context, _ *Env, _, _ string, _ Drop) error {
-	return waitArchived(ctx)
+func (*walgTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
+	return waitArchived(ctx, d, e.C.Scale.ReadyLimit)
 }
 
 func (t *walgTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measure, error) {
@@ -511,16 +518,27 @@ func archiveCommands(e *Env) []string {
 	return out
 }
 
-// waitArchived switches to a new WAL segment and waits until the one
-// before it is archived, so the archive holds the drop.
-func waitArchived(ctx context.Context) error {
-	seg, err := psql(ctx, "postgres", "SELECT pg_walfile_name(pg_switch_wal())")
-	if err != nil {
-		return err
+// waitArchived waits until the archive holds the WAL file with the drop.
+// While it does not, it asks Postgres to switch WAL files, which does
+// nothing once the drop's file is complete and nothing was written
+// since, so a file left open on an idle server still gets archived.
+func waitArchived(ctx context.Context, d Drop, limit time.Duration) error {
+	if d.WAL == "" {
+		return errors.New("the drop's WAL file is unknown")
 	}
-	return waitFor(ctx, "WAL "+seg+" to be archived", 30*time.Minute, 2*time.Second, func() bool {
-		last, _ := psql(ctx, "postgres", "SELECT coalesce(last_archived_wal, '') FROM pg_stat_archiver")
-		return last >= seg
+	return waitFor(ctx, "WAL "+d.WAL+" to be archived", limit, 2*time.Second, func() error {
+		st, err := psql(ctx, "postgres", "SELECT coalesce(last_archived_wal, '') || ' ' || failed_count || ' ' || coalesce(last_failed_wal, '') FROM pg_stat_archiver")
+		if err != nil {
+			return err
+		}
+		f := strings.Fields(st)
+		if len(f) > 0 && f[0] >= d.WAL && len(f[0]) == len(d.WAL) {
+			return nil
+		}
+		if _, err := psql(ctx, "postgres", "SELECT pg_switch_wal()"); err != nil {
+			return err
+		}
+		return fmt.Errorf("archiver (last archived, failures, last failed): %s", st)
 	})
 }
 
@@ -579,12 +597,15 @@ func (t *pbmTool) Protect(ctx context.Context, e *Env, engine, prefix string) (f
 
 // Ready waits until PBM's saved oplog reaches past the drop.
 func (t *pbmTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
-	return waitFor(ctx, "PBM's point-in-time range to cover the drop", 30*time.Minute, 10*time.Second, func() bool {
+	return waitFor(ctx, "PBM's point-in-time range to cover the drop", e.C.Scale.ReadyLimit, 10*time.Second, func() error {
 		out, _, err := t.run(ctx, e, "status", "--out=json")
 		if err != nil {
-			return false
+			return err
 		}
-		return pbmCovers(out, d.Before)
+		if !pbmCovers(out, d.Before) {
+			return errors.New("no point-in-time range covers the drop yet")
+		}
+		return nil
 	})
 }
 

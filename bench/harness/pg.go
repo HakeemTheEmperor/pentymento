@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -241,8 +242,14 @@ func startRestoredPG(ctx context.Context, pgBin, dir string, recovery []string, 
 		out, _ := must(ctx, Cmd{Name: "psql", Args: []string{"-X", "-At", "-h", "/tmp", "-p", "5444", "-d", "bench", "-c", sql}, User: "postgres"})
 		return out
 	}
-	return waitFor(ctx, "the restored server to finish recovery", 24*time.Hour, time.Second, func() bool {
-		return q("SELECT pg_is_in_recovery()") == "f" && q("SELECT to_regclass('"+table+"') IS NOT NULL") == "t"
+	return waitFor(ctx, "the restored server to finish recovery", 24*time.Hour, time.Second, func() error {
+		if q("SELECT pg_is_in_recovery()") != "f" {
+			return errors.New("still in recovery (" + filepath.Join(dir, "restore.log") + ")")
+		}
+		if q("SELECT to_regclass('"+table+"') IS NOT NULL") != "t" {
+			return errors.New(table + " is not there yet")
+		}
+		return nil
 	})
 }
 

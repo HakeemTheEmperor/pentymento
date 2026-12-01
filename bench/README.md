@@ -61,7 +61,7 @@ Each run records the actual hardware and every version in `environment.json` bes
 
 Or register the instance as a GitHub self-hosted runner with the label `pentym-bench`, after steps 1 to 3's bootstrap and `bench/bench.env`, and start the `bench` workflow with `where: machine`: it runs the same commands and uploads the results directory as an artifact.
 
-To check the harness without AWS, on any Ubuntu 24.04 with Docker, `sudo bash bench/smoke.sh` starts a local MinIO over TLS and writes `bench/bench.env` for it; then `sudo make bench-setup bench SCALE=small`. The `bench` workflow does exactly this every night on GitHub's runner, and fails if any scenario fails.
+To check the harness without AWS, on any Ubuntu 24.04 with Docker, `sudo bash bench/smoke.sh` starts a local MinIO over TLS and writes `bench/bench.env` for it; then `sudo make bench-setup bench SCALE=small`. The `bench` workflow does exactly this every night on GitHub's runner and on every pull request that changes the harness, and fails if any scenario fails. Run it before paying for the benchmark machine. Every wait in a run logs what it waits for and, each minute, what still stands in the way.
 
 ## Results
 
