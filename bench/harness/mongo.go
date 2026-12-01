@@ -149,7 +149,8 @@ func mongoWorkload(ctx context.Context, cl *mongo.Client, n int, d time.Duration
 	var mu sync.Mutex
 	var lat []float64
 	var ops atomic.Int64
-	var firstErr atomic.Value
+	// The first error, of whatever type; guarded by mu.
+	var firstErr error
 	var wg sync.WaitGroup
 	begin := time.Now()
 	for c := range clients {
@@ -186,7 +187,11 @@ func mongoWorkload(ctx context.Context, cl *mongo.Client, n int, d time.Duration
 					break
 				}
 				if err != nil {
-					firstErr.CompareAndSwap(nil, err)
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
 					continue
 				}
 				mine = append(mine, float64(time.Since(t0).Microseconds()))
@@ -198,8 +203,8 @@ func mongoWorkload(ctx context.Context, cl *mongo.Client, n int, d time.Duration
 		}()
 	}
 	wg.Wait()
-	if e, ok := firstErr.Load().(error); ok && e != nil {
-		return Load{}, e
+	if firstErr != nil {
+		return Load{}, fmt.Errorf("the workload: %w", firstErr)
 	}
 	secs := time.Since(begin).Seconds()
 	return Load{TPS: float64(ops.Load()) / secs, P50MS: percentile(lat, 50) / 1000, P99MS: percentile(lat, 99) / 1000}, nil
