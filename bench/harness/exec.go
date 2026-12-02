@@ -87,7 +87,13 @@ func run(ctx context.Context, c Cmd) (string, Measure, error) {
 		m.PeakRSS = maxRSS(ps)
 	}
 	if err != nil {
-		return out.String(), m, fmt.Errorf("%s: %w: %s", c.Name, err, tail(errb.String(), 2000))
+		// Some tools report errors on stdout (pgBackRest with
+		// log-level-console): say what either stream ended with.
+		why := errb.String()
+		if strings.TrimSpace(why) == "" && c.Stdout == nil {
+			why = out.String()
+		}
+		return out.String(), m, fmt.Errorf("%s: %w: %s", c.Name, err, tail(why, 2000))
 	}
 	return out.String(), m, nil
 }
