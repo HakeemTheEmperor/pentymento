@@ -116,6 +116,26 @@ func TestPBMCovers(t *testing.T) {
 	}
 }
 
+func TestPBMNodesOK(t *testing.T) {
+	// The shape of pbm status --out=json's cluster section: cluster, rs and
+	// node in PBM's cmd/pbm/status.go.
+	const ready = `{"cluster":[{"rs":"rs0","nodes":[{"host":"rs0/127.0.0.1:27017","agent":"v2.17.0","role":"P","prio_pitr":"","prio_backup":"","ok":true}]}]}`
+	const storage = `{"cluster":[{"rs":"rs0","nodes":[{"host":"rs0/127.0.0.1:27017","agent":"v2.17.0","role":"P","ok":false,` +
+		`"errors":["storage: unable to get storage: get config: get: mongo: no documents in result"]}]}]}`
+	if err := pbmNodesOK(ready); err != nil {
+		t.Errorf("ready: %v", err)
+	}
+	if err := pbmNodesOK(storage); err == nil || !strings.Contains(err.Error(), "unable to get storage") {
+		t.Errorf("storage failing: %v", err)
+	}
+	if err := pbmNodesOK(`{"cluster":[]}`); err == nil {
+		t.Error("no members accepted")
+	}
+	if err := pbmNodesOK("{"); err == nil {
+		t.Error("broken JSON accepted")
+	}
+}
+
 func TestPBMRunning(t *testing.T) {
 	for in, want := range map[string]string{
 		`{"running":{}}`: "",

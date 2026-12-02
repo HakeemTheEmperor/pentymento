@@ -575,8 +575,54 @@ func (t *pbmTool) Prepare(ctx context.Context, e *Env, _, prefix string, _ Optio
 	if err := render(ctx, "pbm.yaml.tmpl", path, "root:root", e.tmpl(prefix)); err != nil {
 		return err
 	}
-	_, _, err := t.run(ctx, e, "config", "--file", path)
-	return err
+	if _, _, err := t.run(ctx, e, "config", "--file", path); err != nil {
+		return err
+	}
+	// pbm-agent offers itself for a backup only once its own check has
+	// found the storage working, and it checks every few seconds: a backup
+	// sent before that finds no node to run it, and stays "starting".
+	return waitFor(ctx, "pbm-agent to find the storage working", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
+		out, _, err := t.run(ctx, e, "status", "--out=json")
+		if err != nil {
+			return err
+		}
+		return pbmNodesOK(out)
+	})
+}
+
+// pbmNodesOK reports, from pbm status --out=json, why any replica set
+// member's agent is not ready for a backup, or nil when every one is.
+func pbmNodesOK(statusJSON string) error {
+	var st struct {
+		Cluster []struct {
+			RS    string `json:"rs"`
+			Nodes []struct {
+				Host   string   `json:"host"`
+				OK     bool     `json:"ok"`
+				Errors []string `json:"errors"`
+			} `json:"nodes"`
+		} `json:"cluster"`
+	}
+	if err := json.Unmarshal([]byte(statusJSON), &st); err != nil {
+		return fmt.Errorf("pbm status printed something other than its JSON (%w): %s", err, tail(statusJSON, 300))
+	}
+	var bad []string
+	nodes := 0
+	for _, rs := range st.Cluster {
+		for _, n := range rs.Nodes {
+			nodes++
+			if !n.OK {
+				bad = append(bad, fmt.Sprintf("%s/%s: %s", rs.RS, n.Host, strings.Join(n.Errors, "; ")))
+			}
+		}
+	}
+	switch {
+	case nodes == 0:
+		return errors.New("pbm status lists no replica set members")
+	case len(bad) > 0:
+		return fmt.Errorf("not ready: %s", strings.Join(bad, ", "))
+	}
+	return nil
 }
 
 // Backup takes a logical backup. The work happens in pbm-agent, so its
