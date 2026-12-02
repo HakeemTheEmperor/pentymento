@@ -62,10 +62,14 @@ jobs:
       - name: the daemons' logs
         if: failure()
         run: |
-          sudo journalctl -u pbm-agent --no-pager | tail -n 300
+          # Whole, into the artifact: a tail can miss when things went wrong.
+          logs="$RUNNER_TEMP/smoke/logs"
+          sudo install -d -o "$USER" "$logs"
+          sudo journalctl -u pbm-agent --no-pager >"$logs/pbm-agent.log"
           if sudo test -f /var/log/mongodb/mongod.log; then
-            sudo tail -n 300 /var/log/mongodb/mongod.log
+            sudo cat /var/log/mongodb/mongod.log >"$logs/mongod.log"
           fi
+          tail -n 50 "$logs/pbm-agent.log"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
