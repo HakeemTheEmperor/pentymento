@@ -124,6 +124,8 @@ func (e *Engine) nativeBaseBackup(ctx context.Context, t engine.Target, sink eng
 		Manifest:      true,
 		// The server reads no faster than max_rate (PRD 4.3).
 		MaxRate: maxRateKB(t),
+		// A spread checkpoint unless the target asks for a fast one.
+		Fast: t.Config.FastCheckpoint,
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("BASE_BACKUP: %w", err)

@@ -22,7 +22,7 @@ Each measurement runs 3 times; the published figure is the median, with the mini
 
 | Tool | Version | Configuration |
 | --- | --- | --- |
-| pentym | the commit under test | [configs/pentym.yaml.tmpl](configs/pentym.yaml.tmpl): the minimal roles from `pentym init --print-sql` and `--print-mongo`, an agent key slot, side instances from the server's own binaries |
+| pentym | the commit under test | [configs/pentym.yaml.tmpl](configs/pentym.yaml.tmpl): the minimal roles from `pentym init --print-sql` and `--print-mongo`, an agent key slot, `fast_checkpoint: true` as pgBackRest's `start-fast` and WAL-G, side instances from the server's own binaries |
 | Baseline | `pg_dump` 17 / `mongodump` | `pg_dump \| gzip \| upload` or `mongodump --archive \| gzip \| upload`, as a cron job would run them; the upload streams in 16 MiB parts and is measured with the rest |
 | pgBackRest | 2.60 (PGDG) | [configs/pgbackrest.conf.tmpl](configs/pgbackrest.conf.tmpl): block incremental with bundling, zstd, asynchronous archiving, 4 processes; full first, then incremental |
 | WAL-G | 3.0.10 | [configs/walg.env.tmpl](configs/walg.env.tmpl): zstd, delta backups up to 6 steps, 4 upload workers |
@@ -61,7 +61,7 @@ Each run records the actual hardware and every version in `environment.json` bes
 
 Or register the instance as a GitHub self-hosted runner with the label `pentym-bench`, after steps 1 to 3's bootstrap and `bench/bench.env`, and start the `bench` workflow with `where: machine`: it runs the same commands and uploads the results directory as an artifact.
 
-To check the harness without AWS, on any Ubuntu 24.04 with Docker, `sudo bash bench/smoke.sh` starts a local MinIO over TLS and writes `bench/bench.env` for it; then `sudo make bench-setup bench SCALE=small`. The `bench` workflow does exactly this every night on GitHub's runner, and fails if any scenario fails.
+To check the harness without AWS, on any Ubuntu 24.04 with Docker, `sudo bash bench/smoke.sh` starts a local MinIO over TLS and writes `bench/bench.env` for it; then `sudo make bench-setup bench SCALE=small`. The `bench` workflow does exactly this every night on GitHub's runner and on every pull request that changes the harness, and fails if any scenario fails. Run it before paying for the benchmark machine. Every wait in a run logs what it waits for and, each minute, what still stands in the way.
 
 ## Results
 

@@ -37,6 +37,24 @@ type walEngine struct {
 	health   engine.LogHealth
 	segEvery time.Duration
 	calls    atomic.Int32
+	// holdStart, if set, delays capture fixing its start until closed.
+	holdStart chan struct{}
+}
+
+// reportStart tells sink capture has fixed its start, as the engines do,
+// once holdStart allows it; false if ctx ended first.
+func (e *walEngine) reportStart(ctx context.Context, from engine.Position, sink engine.LogSink) bool {
+	if e.holdStart != nil {
+		select {
+		case <-e.holdStart:
+		case <-ctx.Done():
+			return false
+		}
+	}
+	if cs, ok := sink.(engine.CaptureStarter); ok {
+		cs.CaptureStarted(from)
+	}
+	return true
 }
 
 func (e *walEngine) Name() string { return "postgres" }
@@ -72,6 +90,9 @@ func (e *walEngine) Capture(ctx context.Context, _ engine.Target, from engine.Po
 			return err
 		}
 		seg = int(lsn >> 24) // #nosec G115 -- a small test position
+	}
+	if !e.reportStart(ctx, from, sink) {
+		return nil
 	}
 	for {
 		select {
@@ -169,6 +190,33 @@ func TestCaptureStoresAndResumes(t *testing.T) {
 	if b2.n.Load() != 0 {
 		t.Error("a resume with a checkpoint forced a base backup")
 	}
+}
+
+// TestForcedBackupWaitsForCaptureStart: the base backup forced when
+// capture starts without a checkpoint waits until capture has fixed its
+// start, so the captured log continues the snapshot.
+func TestForcedBackupWaitsForCaptureStart(t *testing.T) {
+	dir := newRepoDir(t)
+	e := &walEngine{segEvery: 20 * time.Millisecond, holdStart: make(chan struct{})}
+	b := &backups{}
+	start(t, captureOptions(t, dir, e, b))
+	waitFor(t, "capture to be starting", 5*time.Second, func() bool { return len(e.fromsSeen()) == 1 })
+	time.Sleep(200 * time.Millisecond)
+	if n := b.n.Load(); n != 0 {
+		t.Fatalf("%d base backups before capture fixed its start", n)
+	}
+	close(e.holdStart)
+	waitFor(t, "the forced backup", 5*time.Second, func() bool { return b.n.Load() == 1 })
+}
+
+// TestForcedBackupWhenCaptureFails: a capture that fails before fixing
+// its start still lets the forced base backup run.
+func TestForcedBackupWhenCaptureFails(t *testing.T) {
+	dir := newRepoDir(t)
+	e := &walEngine{segEvery: 20 * time.Millisecond, failures: 1}
+	b := &backups{}
+	start(t, captureOptions(t, dir, e, b))
+	waitFor(t, "the forced backup", 5*time.Second, func() bool { return b.n.Load() == 1 })
 }
 
 // TestCaptureGap: a gap is recorded with the lease generation, a base
@@ -314,6 +362,9 @@ func (e *oplogEngine) Capture(ctx context.Context, _ engine.Target, from engine.
 	n := 0
 	if from != "" {
 		_, _ = fmt.Sscanf(string(from), "1700000000:%d", &n)
+	}
+	if !e.reportStart(ctx, from, sink) {
+		return nil
 	}
 	for {
 		select {

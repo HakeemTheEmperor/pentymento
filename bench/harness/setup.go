@@ -164,9 +164,15 @@ func setupMongo(ctx context.Context, c *Config, sec Secrets) error {
 			`rs.initiate({_id: "rs0", members: [{_id: 0, host: "127.0.0.1:27017"}]})`}}); err != nil {
 			return fmt.Errorf("initiate the replica set: %w", err)
 		}
-		if err := waitFor(ctx, "the replica set's primary", 2*time.Minute, time.Second, func() bool {
-			out, _ := must(ctx, Cmd{Name: "mongosh", Args: []string{"--quiet", local, "--eval", "db.hello().isWritablePrimary"}})
-			return out == "true"
+		if err := waitFor(ctx, "the replica set's primary", 2*time.Minute, time.Second, func() error {
+			out, err := must(ctx, Cmd{Name: "mongosh", Args: []string{"--quiet", local, "--eval", "db.hello().isWritablePrimary"}})
+			if err != nil {
+				return err
+			}
+			if out != "true" {
+				return errors.New("not primary yet")
+			}
+			return nil
 		}); err != nil {
 			return err
 		}

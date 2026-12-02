@@ -6,11 +6,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -84,7 +87,13 @@ func run(ctx context.Context, c Cmd) (string, Measure, error) {
 		m.PeakRSS = maxRSS(ps)
 	}
 	if err != nil {
-		return out.String(), m, fmt.Errorf("%s: %w: %s", c.Name, err, tail(errb.String(), 2000))
+		// Some tools report errors on stdout (pgBackRest with
+		// log-level-console): say what either stream ended with.
+		why := errb.String()
+		if strings.TrimSpace(why) == "" && c.Stdout == nil {
+			why = out.String()
+		}
+		return out.String(), m, fmt.Errorf("%s: %w: %s", c.Name, err, tail(why, 2000))
 	}
 	return out.String(), m, nil
 }
@@ -108,28 +117,35 @@ func start(ctx context.Context, c Cmd, logFile string) (func() error, error) {
 		return nil, err
 	}
 	cmd.Stdout, cmd.Stderr = f, f
+	ownGroup(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
+	var once sync.Once
+	var stopErr error
+	// stop signals the whole group: runuser and the command it started.
 	stop := func() error {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case err := <-done:
+		once.Do(func() {
+			logf("stopping %s", filepath.Base(c.Name))
+			_ = signalGroup(cmd, syscall.SIGTERM)
+			select {
+			case err := <-done:
+				stopErr = ignoreSignal(err)
+			case <-time.After(60 * time.Second):
+				_ = signalGroup(cmd, syscall.SIGKILL)
+				err := <-done
+				stopErr = fmt.Errorf("%s did not stop within 60 s and was killed: %v", c.Name, err)
+			}
 			_ = f.Close()
-			return ignoreSignal(err)
-		case <-time.After(60 * time.Second):
-			_ = cmd.Process.Kill()
-			err := <-done
-			_ = f.Close()
-			return fmt.Errorf("%s did not stop within 60 s and was killed: %v", c.Name, err)
-		}
+		})
+		return stopErr
 	}
 	go func() {
 		<-ctx.Done()
-		_ = cmd.Process.Signal(syscall.SIGTERM)
+		_ = signalGroup(cmd, syscall.SIGTERM)
 	}()
 	return stop, nil
 }
@@ -150,12 +166,37 @@ func tail(s string, n int) string {
 	return s
 }
 
-// waitFor polls ok every interval until it holds or limit passes.
-func waitFor(ctx context.Context, what string, limit, interval time.Duration, ok func() bool) error {
-	deadline := time.Now().Add(limit)
-	for !ok() {
-		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for %s", limit, what)
+// final is an error that ends a wait at once: what it waits for can no
+// longer happen.
+type final struct{ error }
+
+// stopWaiting marks err as final for waitFor.
+func stopWaiting(err error) error { return final{err} }
+
+// waitFor calls check every interval until it returns nil, for at most
+// limit. A wait is never silent: it logs what it waits for, every minute
+// what still stands in the way, and on timeout the last reason.
+func waitFor(ctx context.Context, what string, limit, interval time.Duration, check func() error) error {
+	start := time.Now()
+	deadline, note := start.Add(limit), start.Add(time.Minute)
+	logf("waiting for %s", what)
+	for {
+		err := check()
+		if err == nil {
+			logf("  ready after %s", time.Since(start).Round(time.Second))
+			return nil
+		}
+		var stop final
+		if errors.As(err, &stop) {
+			return fmt.Errorf("waiting for %s: %w", what, stop.error)
+		}
+		now := time.Now()
+		if now.After(deadline) {
+			return fmt.Errorf("timed out after %s waiting for %s: %w", limit, what, err)
+		}
+		if now.After(note) {
+			logf("  still waiting for %s after %s: %v", what, now.Sub(start).Round(time.Second), err)
+			note = now.Add(time.Minute)
 		}
 		select {
 		case <-ctx.Done():
@@ -163,5 +204,4 @@ func waitFor(ctx context.Context, what string, limit, interval time.Duration, ok
 		case <-time.After(interval):
 		}
 	}
-	return nil
 }

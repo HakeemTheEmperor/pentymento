@@ -206,6 +206,7 @@ func undoDrop(ctx context.Context, e *Env, engine string, gb float64, size int64
 	var ready []Tool
 	for _, t := range tools {
 		prefixes[t.Name()] = e.prefix("m3", engine, gb, t.Name(), run)
+		logf("%s: protecting %s", t.Name(), engine)
 		if err := t.Prepare(ctx, e, engine, prefixes[t.Name()], Options{}); err != nil {
 			e.fail(Record{Metric: mUndo, Engine: engine, Tool: t.Name(), SizeGB: gb, Run: run}, err)
 			continue
@@ -225,11 +226,13 @@ func undoDrop(ctx context.Context, e *Env, engine string, gb float64, size int64
 	if err != nil {
 		return err
 	}
+	logf("writing elsewhere for %s", e.C.Scale.Settle)
 	if err := afterDropLoad(ctx, e, engine, e.C.Scale.Settle); err != nil {
 		return err
 	}
 	var undoable []Tool
 	for _, t := range ready {
+		logf("%s: checking it can restore to before the drop", t.Name())
 		if err := t.Ready(ctx, e, engine, prefixes[t.Name()], d); err != nil {
 			e.fail(Record{Metric: mUndo, Engine: engine, Tool: t.Name(), SizeGB: gb, Run: run}, err)
 			continue
@@ -239,7 +242,10 @@ func undoDrop(ctx context.Context, e *Env, engine string, gb float64, size int64
 	cleanup()
 	for _, t := range undoable {
 		r := Record{Metric: mUndo, Engine: engine, Tool: t.Name(), SizeGB: gb, Run: run}
-		m, err := t.Undo(ctx, e, engine, prefixes[t.Name()], d)
+		logf("%s: undoing the drop", t.Name())
+		uctx, cancel := context.WithTimeout(ctx, e.C.Scale.UndoLimit)
+		m, err := t.Undo(uctx, e, engine, prefixes[t.Name()], d)
+		cancel()
 		if err != nil {
 			e.fail(r, err)
 			continue
@@ -274,8 +280,13 @@ func dropObject(ctx context.Context, e *Env, engine string) (Drop, error) {
 		}
 		time.Sleep(time.Second)
 		logf("DROP TABLE pgbench_accounts")
-		_, err = psql(ctx, "bench", "DROP TABLE pgbench_accounts")
-		return Drop{Before: before, Object: "pgbench_accounts"}, err
+		if _, err := psql(ctx, "bench", "DROP TABLE pgbench_accounts"); err != nil {
+			return Drop{}, err
+		}
+		// The WAL file holding the drop's commit, which the archive must
+		// hold for a point-in-time recovery to reach past it.
+		wal, err := psql(ctx, "postgres", "SELECT pg_walfile_name(pg_current_wal_insert_lsn())")
+		return Drop{Before: before, Object: "pgbench_accounts", WAL: wal}, err
 	}
 	before := time.Now().UTC()
 	time.Sleep(time.Second)

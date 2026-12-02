@@ -43,6 +43,8 @@ type Drop struct {
 	Before time.Time
 	// Object is the dropped table or db.collection.
 	Object string
+	// WAL is the Postgres WAL file that holds the drop.
+	WAL string
 }
 
 // Options vary a tool's configuration.
@@ -203,10 +205,15 @@ func (t *pentymTool) Protect(ctx context.Context, e *Env, engine, prefix string)
 	if err != nil {
 		return nil, err
 	}
-	err = waitFor(ctx, "the agent's first base backup", 12*time.Hour, 5*time.Second, func() bool {
+	err = waitFor(ctx, "the agent's first base backup", 12*time.Hour, 5*time.Second, func() error {
 		m := agentMetrics(ctx)
-		return strings.Contains(m, `pentym_lease_held{target="`+target(engine)+`"} 1`) &&
-			strings.Contains(m, `pentym_last_success_timestamp_seconds{job="backup"`)
+		if !strings.Contains(m, `pentym_lease_held{target="`+target(engine)+`"} 1`) {
+			return errors.New("the agent does not hold the capture lease yet")
+		}
+		if !strings.Contains(m, `pentym_last_success_timestamp_seconds{job="backup"`) {
+			return errors.New("no base backup has finished yet")
+		}
+		return nil
 	})
 	if err != nil {
 		_ = stop()
@@ -230,20 +237,20 @@ func (t *pentymTool) event(ctx context.Context, e *Env, engine, prefix string, d
 	}
 	var l eventList
 	if err := json.Unmarshal([]byte(out), &l); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("pentym events printed something other than its JSON (%w): %s", err, tail(out, 300))
 	}
 	for _, ev := range l.Events {
 		if strings.HasSuffix(ev.Object, d.Object) || strings.HasPrefix(ev.Object, "public."+d.Object+" ") {
 			return ev.Number, nil
 		}
 	}
-	return 0, errors.New("no event yet")
+	return 0, fmt.Errorf("none of the %d events listed so far is the drop of %s", len(l.Events), d.Object)
 }
 
 func (t *pentymTool) Ready(ctx context.Context, e *Env, engine, prefix string, d Drop) error {
-	return waitFor(ctx, "pentym's event for the drop", 30*time.Minute, 5*time.Second, func() bool {
+	return waitFor(ctx, "pentym's event for the drop", e.C.Scale.ReadyLimit, 5*time.Second, func() error {
 		_, err := t.event(ctx, e, engine, prefix, d)
-		return err == nil
+		return err
 	})
 }
 
@@ -332,7 +339,10 @@ func (t *baselineTool) Undo(ctx context.Context, e *Env, engine, prefix string, 
 		if err != nil {
 			return Measure{}, err
 		}
-		script = fmt.Sprintf("%s | gunzip | mongorestore --quiet --uri %q --config %s --archive --drop --nsFrom 'ycsb.*' --nsTo 'ycsb_restore.*'", down, mongoToolsURI, cfg)
+		// The dump holds every database but local, admin too (users, and
+		// PBM's own collections): restore only ycsb, so --drop cannot roll
+		// those back to the time of the dump.
+		script = fmt.Sprintf("%s | gunzip | mongorestore --quiet --uri %q --config %s --archive --drop --nsInclude 'ycsb.*' --nsFrom 'ycsb.*' --nsTo 'ycsb_restore.*'", down, mongoToolsURI, cfg)
 	}
 	_, m, err := run(ctx, Cmd{Name: script, Shell: true})
 	return m, err
@@ -401,8 +411,8 @@ func (t *pgbackrestTool) Protect(ctx context.Context, e *Env, engine, prefix str
 
 // Ready switches WAL and waits until the segment holding the drop is
 // archived.
-func (*pgbackrestTool) Ready(ctx context.Context, _ *Env, _, _ string, _ Drop) error {
-	return waitArchived(ctx)
+func (*pgbackrestTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
+	return waitArchived(ctx, d, e.C.Scale.ReadyLimit)
 }
 
 func (t *pgbackrestTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measure, error) {
@@ -418,7 +428,7 @@ func (t *pgbackrestTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) 
 	if err != nil {
 		return m, err
 	}
-	if err := startRestoredPG(ctx, e.C.PGBin, dir, nil, d.Object); err != nil {
+	if err := startRestoredPG(ctx, e.C.PGBin, dir, nil, d.Object, e.C.Scale.UndoLimit); err != nil {
 		return m, err
 	}
 	m.Seconds = time.Since(begin).Seconds()
@@ -469,13 +479,16 @@ func (t *walgTool) Protect(ctx context.Context, e *Env, engine, prefix string) (
 	return func() error { return nil }, err
 }
 
-func (*walgTool) Ready(ctx context.Context, _ *Env, _, _ string, _ Drop) error {
-	return waitArchived(ctx)
+func (*walgTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
+	return waitArchived(ctx, d, e.C.Scale.ReadyLimit)
 }
 
 func (t *walgTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measure, error) {
 	dir := filepath.Join(e.C.Data, "pgrestore")
 	stopRestoredPG(ctx, e.C.PGBin, dir)
+	if _, err := must(ctx, Cmd{Name: "install", Args: []string{"-d", "-m", "0700", "-o", "postgres", "-g", "postgres", dir}}); err != nil {
+		return Measure{}, err
+	}
 	defer stopRestoredPG(context.WithoutCancel(ctx), e.C.PGBin, dir)
 	begin := time.Now()
 	_, m, err := run(ctx, Cmd{Name: walgWrapper, Args: []string{"backup-fetch", dir, "LATEST"}, User: "postgres"})
@@ -487,7 +500,7 @@ func (t *walgTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measu
 	}
 	rec := []string{"restore_command = '" + walgWrapper + " wal-fetch %f %p'",
 		"recovery_target_time = '" + d.Before.UTC().Format("2006-01-02 15:04:05.000000+00") + "'", "recovery_target_action = 'promote'"}
-	if err := startRestoredPG(ctx, e.C.PGBin, dir, rec, d.Object); err != nil {
+	if err := startRestoredPG(ctx, e.C.PGBin, dir, rec, d.Object, e.C.Scale.UndoLimit); err != nil {
 		return m, err
 	}
 	m.Seconds = time.Since(begin).Seconds()
@@ -511,16 +524,27 @@ func archiveCommands(e *Env) []string {
 	return out
 }
 
-// waitArchived switches to a new WAL segment and waits until the one
-// before it is archived, so the archive holds the drop.
-func waitArchived(ctx context.Context) error {
-	seg, err := psql(ctx, "postgres", "SELECT pg_walfile_name(pg_switch_wal())")
-	if err != nil {
-		return err
+// waitArchived waits until the archive holds the WAL file with the drop.
+// While it does not, it asks Postgres to switch WAL files, which does
+// nothing once the drop's file is complete and nothing was written
+// since, so a file left open on an idle server still gets archived.
+func waitArchived(ctx context.Context, d Drop, limit time.Duration) error {
+	if d.WAL == "" {
+		return errors.New("the drop's WAL file is unknown")
 	}
-	return waitFor(ctx, "WAL "+seg+" to be archived", 30*time.Minute, 2*time.Second, func() bool {
-		last, _ := psql(ctx, "postgres", "SELECT coalesce(last_archived_wal, '') FROM pg_stat_archiver")
-		return last >= seg
+	return waitFor(ctx, "WAL "+d.WAL+" to be archived", limit, 2*time.Second, func() error {
+		st, err := psql(ctx, "postgres", "SELECT coalesce(last_archived_wal, '') || ' ' || failed_count || ' ' || coalesce(last_failed_wal, '') FROM pg_stat_archiver")
+		if err != nil {
+			return err
+		}
+		f := strings.Fields(st)
+		if len(f) > 0 && f[0] >= d.WAL && len(f[0]) == len(d.WAL) {
+			return nil
+		}
+		if _, err := psql(ctx, "postgres", "SELECT pg_switch_wal()"); err != nil {
+			return err
+		}
+		return fmt.Errorf("archiver (last archived, failures, last failed): %s", st)
 	})
 }
 
@@ -551,17 +575,119 @@ func (t *pbmTool) Prepare(ctx context.Context, e *Env, _, prefix string, _ Optio
 	if err := render(ctx, "pbm.yaml.tmpl", path, "root:root", e.tmpl(prefix)); err != nil {
 		return err
 	}
-	_, _, err := t.run(ctx, e, "config", "--file", path)
-	return err
+	// A new storage makes pbm resync from it, and pbm config returns
+	// before the resync ends unless told to wait; a backup sent while it
+	// runs is refused as "another operation in progress".
+	if _, _, err := t.run(ctx, e, "config", "--file", path, "--wait"); err != nil {
+		return err
+	}
+	// pbm-agent offers itself for a backup only once its own check has
+	// found the storage working, and it checks every few seconds: a backup
+	// sent before that finds no node to run it, and stays "starting". The
+	// resync's lock must be gone too.
+	return waitFor(ctx, "pbm-agent to find the storage working and go idle", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
+		out, _, err := t.run(ctx, e, "status", "--out=json")
+		if err != nil {
+			return err
+		}
+		if err := pbmNodesOK(out); err != nil {
+			return err
+		}
+		op, err := pbmRunning(out)
+		if err != nil {
+			return err
+		}
+		if op != "" {
+			return fmt.Errorf("pbm status shows a %s running", op)
+		}
+		return nil
+	})
+}
+
+// pbmNodesOK reports, from pbm status --out=json, why any replica set
+// member's agent is not ready for a backup, or nil when every one is.
+func pbmNodesOK(statusJSON string) error {
+	var st struct {
+		Cluster []struct {
+			RS    string `json:"rs"`
+			Nodes []struct {
+				Host   string   `json:"host"`
+				OK     bool     `json:"ok"`
+				Errors []string `json:"errors"`
+			} `json:"nodes"`
+		} `json:"cluster"`
+	}
+	if err := json.Unmarshal([]byte(statusJSON), &st); err != nil {
+		return fmt.Errorf("pbm status printed something other than its JSON (%w): %s", err, tail(statusJSON, 300))
+	}
+	var bad []string
+	nodes := 0
+	for _, rs := range st.Cluster {
+		for _, n := range rs.Nodes {
+			nodes++
+			if !n.OK {
+				bad = append(bad, fmt.Sprintf("%s/%s: %s", rs.RS, n.Host, strings.Join(n.Errors, "; ")))
+			}
+		}
+	}
+	switch {
+	case nodes == 0:
+		return errors.New("pbm status lists no replica set members")
+	case len(bad) > 0:
+		return fmt.Errorf("not ready: %s", strings.Join(bad, ", "))
+	}
+	return nil
 }
 
 // Backup takes a logical backup. The work happens in pbm-agent, so its
-// memory is sampled while it runs.
+// memory is sampled while it runs. pbm sends the backup to the agent and
+// then only waits, so ending pbm leaves the backup running: when ctx ends
+// it, the backup is cancelled too, before the next measurement starts.
 func (t *pbmTool) Backup(ctx context.Context, e *Env, _, _ string) (Measure, error) {
 	s := sampleRSS(ctx, "pbm-agent")
 	_, m, err := t.run(ctx, e, "backup", "--wait")
 	m.PeakRSS = s.Peak()
+	if err != nil && ctx.Err() != nil {
+		if cerr := t.cancelBackup(context.WithoutCancel(ctx), e); cerr != nil {
+			logf("pbm: cancelling the interrupted backup: %v", cerr)
+		}
+	}
 	return m, err
+}
+
+// cancelBackup cancels PBM's running backup and waits until it stops.
+func (t *pbmTool) cancelBackup(ctx context.Context, e *Env) error {
+	if _, _, err := t.run(ctx, e, "cancel-backup"); err != nil {
+		return err
+	}
+	return waitFor(ctx, "PBM's cancelled backup to stop", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
+		out, _, err := t.run(ctx, e, "status", "--out=json")
+		if err != nil {
+			return err
+		}
+		op, err := pbmRunning(out)
+		if err != nil {
+			return err
+		}
+		if op == "backup" {
+			return errors.New("pbm status still shows a backup running")
+		}
+		return nil
+	})
+}
+
+// pbmRunning is the type of the operation pbm status --out=json shows
+// running ("backup", "restore"…), or "" when none is.
+func pbmRunning(statusJSON string) (string, error) {
+	var st struct {
+		Running struct {
+			Type string `json:"type"`
+		} `json:"running"`
+	}
+	if err := json.Unmarshal([]byte(statusJSON), &st); err != nil {
+		return "", fmt.Errorf("pbm status printed something other than its JSON (%w): %s", err, tail(statusJSON, 300))
+	}
+	return st.Running.Type, nil
 }
 
 func (t *pbmTool) Protect(ctx context.Context, e *Env, engine, prefix string) (func() error, error) {
@@ -579,12 +705,15 @@ func (t *pbmTool) Protect(ctx context.Context, e *Env, engine, prefix string) (f
 
 // Ready waits until PBM's saved oplog reaches past the drop.
 func (t *pbmTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) error {
-	return waitFor(ctx, "PBM's point-in-time range to cover the drop", 30*time.Minute, 10*time.Second, func() bool {
+	return waitFor(ctx, "PBM's point-in-time range to cover the drop", e.C.Scale.ReadyLimit, 10*time.Second, func() error {
 		out, _, err := t.run(ctx, e, "status", "--out=json")
 		if err != nil {
-			return false
+			return err
 		}
-		return pbmCovers(out, d.Before)
+		if !pbmCovers(out, d.Before) {
+			return errors.New("no point-in-time range covers the drop yet")
+		}
+		return nil
 	})
 }
 
@@ -599,7 +728,7 @@ func pbmCovers(statusJSON string, t time.Time) bool {
 						Start int64 `json:"start"`
 						End   int64 `json:"end"`
 					} `json:"range"`
-				} `json:"ranges"`
+				} `json:"pitrChunks"`
 			} `json:"pitrChunks"`
 		} `json:"backups"`
 	}
@@ -619,8 +748,22 @@ func (t *pbmTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measur
 	if _, _, err := t.run(ctx, e, "config", "--set", "pitr.enabled=false"); err != nil {
 		return Measure{}, err
 	}
-	_, m, err := t.run(ctx, e, "restore", "--time="+d.Before.UTC().Format("2006-01-02T15:04:05"), "--wait")
-	return m, err
+	// --yes: without it pbm asks for confirmation, reads no answer, and
+	// cancels the restore with exit status 0.
+	out, m, err := t.run(ctx, e, "restore", "--time="+d.Before.UTC().Format("2006-01-02T15:04:05"), "--wait", "--yes")
+	if err != nil {
+		return m, err
+	}
+	// pbm has returned success without restoring anything: the dropped
+	// collection must be back.
+	names, err := e.Mongo.Database(mongoDB).ListCollectionNames(ctx, map[string]any{"name": mongoColl})
+	if err != nil {
+		return m, err
+	}
+	if len(names) == 0 {
+		return m, fmt.Errorf("pbm restore finished, but %s is not back; pbm printed: %s", d.Object, tail(out, 1000))
+	}
+	return m, nil
 }
 
 func (t *pbmTool) Cleanup(ctx context.Context, e *Env, _, _ string) error {

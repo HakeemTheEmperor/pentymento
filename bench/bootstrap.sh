@@ -33,8 +33,15 @@ if [ "$ID" != ubuntu ] || [ "$VERSION_ID" != 24.04 ]; then
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+# Downloads and apt retry: one dropped connection must not end the run.
+echo 'Acquire::Retries "5";' >/etc/apt/apt.conf.d/80-bench-retries
 apt-get update -q
 apt-get install -y -q curl gnupg ca-certificates lsb-release xfsprogs nvme-cli jq make tmux
+
+# fetch downloads $2 to $1, retrying on any failure.
+fetch() {
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$1" "$2"
+}
 
 # The data disk.
 if [ -n "${BENCH_NVME:-}" ]; then
@@ -48,17 +55,18 @@ mkdir -p "$DATA"
 
 # Postgres from PGDG, with pgBackRest from the same repository.
 install -d /usr/share/postgresql-common/pgdg
-curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+fetch /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
 echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" \
   >/etc/apt/sources.list.d/pgdg.list
 
 # MongoDB 8.0, with the Database Tools and mongosh.
-curl -fsSL "https://www.mongodb.org/static/pgp/server-$MONGO_SERIES.asc" | gpg --batch --yes --dearmor -o "/usr/share/keyrings/mongodb-server-$MONGO_SERIES.gpg"
+fetch /tmp/mongodb-server.asc "https://www.mongodb.org/static/pgp/server-$MONGO_SERIES.asc"
+gpg --batch --yes --dearmor -o "/usr/share/keyrings/mongodb-server-$MONGO_SERIES.gpg" /tmp/mongodb-server.asc
 echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/mongodb-server-$MONGO_SERIES.gpg] https://repo.mongodb.org/apt/ubuntu noble/mongodb-org/$MONGO_SERIES multiverse" \
   >"/etc/apt/sources.list.d/mongodb-org-$MONGO_SERIES.list"
 
 # Percona Backup for MongoDB.
-curl -fsSL -o /tmp/percona-release.deb https://repo.percona.com/apt/percona-release_latest.generic_all.deb
+fetch /tmp/percona-release.deb https://repo.percona.com/apt/percona-release_latest.generic_all.deb
 apt-get install -y -q /tmp/percona-release.deb
 percona-release enable pbm release
 
@@ -69,12 +77,12 @@ apt-get install -y -q "postgresql-$PG_MAJOR" "postgresql-client-$PG_MAJOR" pgbac
 # WAL-G, the release build for Ubuntu 24.04.
 arch=$(dpkg --print-architecture)
 walg_arch=$([ "$arch" = arm64 ] && echo aarch64 || echo amd64)
-curl -fsSL -o /tmp/wal-g.tar.gz "https://github.com/wal-g/wal-g/releases/download/$WALG_VERSION/wal-g-pg-24.04-$walg_arch.tar.gz"
+fetch /tmp/wal-g.tar.gz "https://github.com/wal-g/wal-g/releases/download/$WALG_VERSION/wal-g-pg-24.04-$walg_arch.tar.gz"
 tar -xzf /tmp/wal-g.tar.gz -C /tmp
 install -m 0755 "/tmp/wal-g-pg-24.04-$walg_arch" /usr/local/bin/wal-g
 
 # Go, to build pentym and the harness.
-curl -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-$arch.tar.gz"
+fetch /tmp/go.tar.gz "https://go.dev/dl/go$GO_VERSION.linux-$arch.tar.gz"
 rm -rf /usr/local/go && tar -xzf /tmp/go.tar.gz -C /usr/local
 ln -sf /usr/local/go/bin/go /usr/local/bin/go
 

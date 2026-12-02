@@ -2,8 +2,8 @@
 # Copyright 2026 Toluwalase Akinyemi
 
 # Macro benchmarks (PRD 10.3, Build Order C34). The smoke job runs every
-# scenario at small scale against a local MinIO each night, so the harness
-# keeps working. The measure job runs the published configuration on a
+# scenario at small scale against a local MinIO each night and on pull
+# requests that change the harness, so it keeps working. The measure job runs the published configuration on a
 # self-hosted runner on the documented machine (bench/README.md), by hand
 # and before releases; its results are committed with make bench-report.
 
@@ -12,6 +12,13 @@ name: bench
 on:
   schedule:
     - cron: "0 3 * * *"
+  # A change to the harness is checked on GitHub's runner before anyone
+  # pays for the benchmark machine.
+  pull_request:
+    paths:
+      - "bench/**"
+      - "cmd/pentym/**"
+      - ".github/workflows/bench.yml"
   workflow_dispatch:
     inputs:
       where:
@@ -32,7 +39,7 @@ permissions:
 jobs:
   smoke:
     name: harness at small scale
-    if: github.event_name == 'schedule' || inputs.where == 'smoke'
+    if: github.event_name != 'workflow_dispatch' || inputs.where == 'smoke'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -52,6 +59,17 @@ jobs:
           test -s "$RUNNER_TEMP/smoke/summary.md"
           cat "$RUNNER_TEMP/smoke/summary.md" >>"$GITHUB_STEP_SUMMARY"
           ! grep -q '"failure"' "$RUNNER_TEMP/smoke/raw.jsonl"
+      - name: the daemons' logs
+        if: failure()
+        run: |
+          # Whole, into the artifact: a tail can miss when things went wrong.
+          logs="$RUNNER_TEMP/smoke/logs"
+          sudo install -d -o "$USER" "$logs"
+          sudo journalctl -u pbm-agent --no-pager >"$logs/pbm-agent.log"
+          if sudo test -f /var/log/mongodb/mongod.log; then
+            sudo cat /var/log/mongodb/mongod.log >"$logs/mongod.log"
+          fi
+          tail -n 50 "$logs/pbm-agent.log"
       - uses: actions/upload-artifact@v6
         if: always()
         with:

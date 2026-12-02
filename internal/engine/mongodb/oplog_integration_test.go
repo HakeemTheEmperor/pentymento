@@ -24,11 +24,24 @@ import (
 // logSink records what capture stores. block, if set, holds the first
 // Segment call until it is closed; held is closed when that call starts.
 type logSink struct {
-	mu    sync.Mutex
-	segs  []engine.Segment
-	block chan struct{}
-	held  chan struct{}
-	once  sync.Once
+	mu      sync.Mutex
+	segs    []engine.Segment
+	block   chan struct{}
+	held    chan struct{}
+	once    sync.Once
+	started []engine.Position
+}
+
+func (l *logSink) CaptureStarted(from engine.Position) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.started = append(l.started, from)
+}
+
+func (l *logSink) starts() []engine.Position {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]engine.Position(nil), l.started...)
 }
 
 func (l *logSink) Segment(ctx context.Context, s engine.Segment) error {
@@ -309,7 +322,8 @@ func TestOplogCapture(t *testing.T) {
 }
 
 // TestOplogStartsWithoutCheckpoint checks a capture with no checkpoint
-// stores what is written after it starts.
+// reports where it starts, and stores that entry and what is written
+// after it.
 func TestOplogStartsWithoutCheckpoint(t *testing.T) {
 	version := dbtest.MongoDBVersions()[0]
 	s := setup(t, dbtest.StartMongoDB(t, version))
@@ -328,8 +342,16 @@ func TestOplogStartsWithoutCheckpoint(t *testing.T) {
 	if err := stop(); err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
-	if got := readSegments(t, sink.segments()); len(got.inserts) == 0 {
+	got := readSegments(t, sink.segments())
+	if len(got.inserts) == 0 {
 		t.Error("no insert was stored")
+	}
+	starts := sink.starts()
+	if len(starts) != 1 {
+		t.Fatalf("capture reported %d starts, want 1", len(starts))
+	}
+	if Position(got.ts[0]) != starts[0] {
+		t.Errorf("the first stored entry is %s; capture started at %s", Position(got.ts[0]), starts[0])
 	}
 }
 
