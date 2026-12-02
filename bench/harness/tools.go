@@ -688,7 +688,9 @@ func (t *pbmTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measur
 	if _, _, err := t.run(ctx, e, "config", "--set", "pitr.enabled=false"); err != nil {
 		return Measure{}, err
 	}
-	out, m, err := t.run(ctx, e, "restore", "--time="+d.Before.UTC().Format("2006-01-02T15:04:05"), "--wait")
+	// --yes: without it pbm asks for confirmation, reads no answer, and
+	// cancels the restore with exit status 0.
+	out, m, err := t.run(ctx, e, "restore", "--time="+d.Before.UTC().Format("2006-01-02T15:04:05"), "--wait", "--yes")
 	if err != nil {
 		return m, err
 	}

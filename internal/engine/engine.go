@@ -161,6 +161,14 @@ type LogSink interface {
 	Event(ctx context.Context, e Event) error
 }
 
+// CaptureStarter is told, once, when capture has fixed where it starts:
+// from then on every log entry after from is captured. A LogSink that
+// implements it learns when a base backup taken from then on is continued
+// by the captured log, with nothing missing in between.
+type CaptureStarter interface {
+	CaptureStarted(from Position)
+}
+
 // CatalogStore keeps a target's catalog timeline (SDD 6.3): snapshots of
 // its catalog, by the time the server read them, that event detection
 // names what the log refers to with. A LogSink that implements it lets

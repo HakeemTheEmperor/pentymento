@@ -274,16 +274,19 @@ func (b *batch) segment() engine.Segment {
 // Capture tails the target's oplog into sink until ctx ends (SDD 6.2),
 // with a tailable cursor on local.oplog.rs rather than a change stream,
 // whose output mongorestore --oplogReplay cannot read. It starts after
-// the checkpoint's entry, or after the majority commit point when there
-// is no checkpoint. Only entries a majority of the replica set has written
-// are stored, so a failover never rolls back a stored entry. Entries are
-// stored as they are in the oplog, BSON documents
-// one after another, in batches of up to FlushInterval, BatchBytes or
-// BatchEntries; the batch in progress is stored once more when capture
-// stops. Destructive events in the entries are detected as they arrive
-// and recorded in sink before the batch holding them is stored. If the
-// checkpoint's entry is no longer in the oplog, Capture returns
-// engine.ErrGap.
+// the checkpoint's entry, or at the majority commit point's entry when
+// there is no checkpoint: storing that entry too means the stored oplog
+// reaches back to a snapshot that ended at it, as one taken on a quiet
+// server while capture starts does. Once the cursor is open it tells a
+// sink that is an engine.CaptureStarter. Only entries a majority of the
+// replica set has written are stored, so a failover never rolls back a
+// stored entry. Entries are stored as they are in the oplog, BSON
+// documents one after another, in batches of up to FlushInterval,
+// BatchBytes or BatchEntries; the batch in progress is stored once more
+// when capture stops. Destructive events in the entries are detected as
+// they arrive and recorded in sink before the batch holding them is
+// stored. If the checkpoint's entry is no longer in the oplog, Capture
+// returns engine.ErrGap.
 func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Position, sink engine.LogSink) error {
 	s, err := e.captureSession(ctx, t)
 	if err != nil {
@@ -312,6 +315,11 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	}
 	defer func() { _ = cur.Close(context.WithoutCancel(ctx)) }()
 	e.logger().Info("capturing the oplog", "target", t.Name, "from", Position(start))
+	if cs, ok := sink.(engine.CaptureStarter); ok {
+		// The cursor holds the oplog from start: a snapshot taken from now
+		// on ends at or after start, and the stored entries continue it.
+		cs.CaptureStarted(Position(start))
+	}
 	det, stopDetection := e.startDetection(t, sink)
 	defer stopDetection()
 
@@ -376,7 +384,7 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 			}
 			continue // stored already
 		}
-		if !ts.After(start) {
+		if ts.Before(start) {
 			continue // before capture began
 		}
 		// Wait until a majority has written the entry.

@@ -83,22 +83,28 @@ func (a *Agent) captureFor(ctx context.Context, t Target) error {
 		if err != nil {
 			return fmt.Errorf("check for a gap: %w", err)
 		}
+		// A forced base backup waits until capture has fixed where it
+		// starts, so the captured log continues the snapshot: one taken
+		// first could end before capture's start, with nothing to replay
+		// from. If capture ends without starting, the backup runs anyway.
+		started := s.armStart()
 		if gap != nil {
 			a.recordGap(ctx, t, gap, log)
-			a.forceBackup(t, log, "a capture gap: "+gap.Reason)
+			a.forceBackup(t, log, "a capture gap: "+gap.Reason, started)
 			from = "" // capture starts again where the server stands
 		} else if from == "" && a.firstStart(t.Name) {
 			// Nothing captured can be replayed onto the snapshots taken
 			// before now: a base backup starts recovery from here. Once per
 			// target and process, so a capture that keeps failing before
 			// its first checkpoint does not take backup after backup.
-			a.forceBackup(t, log, "capture is starting without a checkpoint to continue from")
+			a.forceBackup(t, log, "capture is starting without a checkpoint to continue from", started)
 		}
 		mctx, stop := context.WithCancel(ctx)
 		monitorDone, canaryDone := make(chan struct{}), make(chan struct{})
 		go func() { defer close(monitorDone); a.monitor(mctx, eng, et, s, log) }()
 		go func() { defer close(canaryDone); a.canary(mctx, eng, et, log) }()
 		err = eng.Capture(ctx, et, from, s)
+		s.releaseStart()
 		stop()
 		<-monitorDone
 		<-canaryDone
@@ -151,9 +157,9 @@ func (a *Agent) firstStart(target string) bool {
 	return true
 }
 
-// forceBackup takes a base backup of the target in the background, unless
-// one it forced is still running.
-func (a *Agent) forceBackup(t Target, log *slog.Logger, why string) {
+// forceBackup takes a base backup of the target in the background, once
+// after is closed, unless one it forced is still running.
+func (a *Agent) forceBackup(t Target, log *slog.Logger, why string, after <-chan struct{}) {
 	if a.o.Backup == nil {
 		log.Warn("a base backup is needed, but this agent cannot take one", "why", why)
 		return
@@ -174,6 +180,11 @@ func (a *Agent) forceBackup(t Target, log *slog.Logger, why string) {
 			delete(a.forced, t.Name)
 			a.forcedMu.Unlock()
 		}()
+		select {
+		case <-after:
+		case <-a.bgCtx.Done():
+			return // stopping
+		}
 		release, err := a.heavyJob(a.bgCtx)
 		if err != nil {
 			return // stopping
@@ -193,6 +204,10 @@ type segmentSink struct {
 
 	// checkpointed, if set, is told each position checkpointed.
 	checkpointed func(engine.Position)
+
+	// started, while armed, is closed when capture has fixed its start.
+	startMu sync.Mutex
+	started chan struct{}
 
 	mu        sync.Mutex
 	seq       uint64
@@ -260,6 +275,31 @@ func (s *segmentSink) Segment(ctx context.Context, seg engine.Segment) error {
 	}
 	return nil
 }
+
+// armStart returns a channel closed when capture next fixes its start
+// (engine.CaptureStarter), or when releaseStart is called.
+func (s *segmentSink) armStart() <-chan struct{} {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.started != nil {
+		close(s.started)
+	}
+	s.started = make(chan struct{})
+	return s.started
+}
+
+// releaseStart closes the armed channel, if it is still open.
+func (s *segmentSink) releaseStart() {
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.started != nil {
+		close(s.started)
+		s.started = nil
+	}
+}
+
+// CaptureStarted is told by the engine that capture has fixed its start.
+func (s *segmentSink) CaptureStarted(engine.Position) { s.releaseStart() }
 
 // Event records a destructive event the engine detected (SDD 6.3). The
 // same event detected again, as when capture resumes from a segment's

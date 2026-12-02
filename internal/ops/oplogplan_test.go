@@ -122,6 +122,24 @@ func TestPlanMongoUnreachable(t *testing.T) {
 	}
 }
 
+// TestPlanMongoQuietStart: on a quiet server the agent's first snapshot
+// ends at the entry capture started at, and the next entry comes seconds
+// later. Capture stores that start entry, so the snapshot is continued.
+func TestPlanMongoQuietStart(t *testing.T) {
+	snaps := []repo.Snapshot{mgSnap(planBase + 10)}
+	batches := []repo.OplogBatch{batch(planBase+10, planBase+60)}
+	plan, err := PlanMongo("prod-mg", snaps, batches, nil, before(40), since)
+	if err != nil || plan.Snapshot.EndPosition != mgSnap(planBase+10).EndPosition || batchNames(plan.Batches) != "10-60" {
+		t.Fatalf("PlanMongo = %+v, %v", plan, err)
+	}
+	// Without the start entry nothing shows the oplog from 10 to 13 is
+	// whole, so the snapshot cannot be continued.
+	_, err = PlanMongo("prod-mg", snaps, []repo.OplogBatch{batch(planBase+13, planBase+60)}, nil, before(40), since)
+	if m := unreachableMsg(t, err); !strings.Contains(m.Fact, "no snapshot lies within the captured oplog") {
+		t.Errorf("without the start entry: %+v", m)
+	}
+}
+
 func TestPlanMongoNothingToReplay(t *testing.T) {
 	snaps, batches := oplogRepo()
 	// No oplog captured.

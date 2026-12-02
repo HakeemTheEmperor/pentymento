@@ -178,6 +178,8 @@ func walSegmentSize(ctx context.Context, repl *pgconn.PgConn) (uint64, error) {
 // new WAL arrives, and once more when capture stops. Only WAL sink has
 // stored is acknowledged to the server, so the slot never frees WAL that
 // is not safe. Timeline switches are followed, with their history files.
+// Once the slot holds the WAL capture starts from, it tells a sink that is
+// an engine.CaptureStarter.
 func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Position, sink engine.LogSink) error {
 	cred, err := captureCred(t)
 	if err != nil {
@@ -211,6 +213,11 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	}
 	name := t.Config.SlotName(t.Name)
 	e.logger().Info("capturing WAL", "target", t.Name, "slot", name, "from", pos.position())
+	if cs, ok := sink.(engine.CaptureStarter); ok {
+		// The slot holds the WAL from pos: a base backup taken from now on
+		// starts after it.
+		cs.CaptureStarted(pos.position())
+	}
 	det := e.startDetection(ctx, t, sink, segSize, detectFrom(from, pos.lsn, sys.XLogPos))
 	if det != nil {
 		defer det.stop()
