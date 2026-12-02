@@ -575,18 +575,32 @@ func (t *pbmTool) Prepare(ctx context.Context, e *Env, _, prefix string, _ Optio
 	if err := render(ctx, "pbm.yaml.tmpl", path, "root:root", e.tmpl(prefix)); err != nil {
 		return err
 	}
-	if _, _, err := t.run(ctx, e, "config", "--file", path); err != nil {
+	// A new storage makes pbm resync from it, and pbm config returns
+	// before the resync ends unless told to wait; a backup sent while it
+	// runs is refused as "another operation in progress".
+	if _, _, err := t.run(ctx, e, "config", "--file", path, "--wait"); err != nil {
 		return err
 	}
 	// pbm-agent offers itself for a backup only once its own check has
 	// found the storage working, and it checks every few seconds: a backup
-	// sent before that finds no node to run it, and stays "starting".
-	return waitFor(ctx, "pbm-agent to find the storage working", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
+	// sent before that finds no node to run it, and stays "starting". The
+	// resync's lock must be gone too.
+	return waitFor(ctx, "pbm-agent to find the storage working and go idle", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
 		out, _, err := t.run(ctx, e, "status", "--out=json")
 		if err != nil {
 			return err
 		}
-		return pbmNodesOK(out)
+		if err := pbmNodesOK(out); err != nil {
+			return err
+		}
+		op, err := pbmRunning(out)
+		if err != nil {
+			return err
+		}
+		if op != "" {
+			return fmt.Errorf("pbm status shows a %s running", op)
+		}
+		return nil
 	})
 }
 
