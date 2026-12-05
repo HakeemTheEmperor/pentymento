@@ -49,14 +49,14 @@ Each run records the actual hardware and every version in `environment.json` bes
 
    ```sh
    git clone https://github.com/HakeemTheEmperor/pentymento && cd pentymento
-   sudo BENCH_NVME=/dev/nvme1n1 bash bench/bootstrap.sh
+   sudo BENCH_NVME=/dev/nvme0n1 bash bench/bootstrap.sh   # the ~1.7T disk lsblk shows
    cp bench/bench.env.example bench/bench.env   # set BENCH_S3_BUCKET and BENCH_S3_REGION
    sudo make bench-setup
    sudo make bench SCALE=small BENCH_OUT=/tmp/check   # minutes: checks every scenario
    sudo make bench                                     # the full run
    ```
 
-   `lsblk` shows the instance-store device; it is erased. The full run takes about a day; run it in `tmux` or `screen`. `BENCHARGS="--metrics 2 --engines postgres"` runs part of it.
+   `lsblk` shows the instance-store device, about 1.7T with no partitions; its name changes between instances, and it is erased, so never name the root disk. [Run the benchmarks on AWS](../docs/benchmark-on-aws.md) gives every step, from launching the instance. The full run takes about a day; run it in `tmux` or `screen`. `BENCHARGS="--metrics 2 --engines postgres"` runs part of it.
 4. Copy the results directory (`bench/results/<date>-full`) back, run `make bench-report`, and commit the directory, its `summary.md` and the README.
 
 Or register the instance as a GitHub self-hosted runner with the label `pentym-bench`, after steps 1 to 3's bootstrap and `bench/bench.env`, and start the `bench` workflow with `where: machine`: it runs the same commands and uploads the results directory as an artifact.
