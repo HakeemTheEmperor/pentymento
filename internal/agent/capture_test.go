@@ -648,8 +648,12 @@ func TestCaptureCanary(t *testing.T) {
 			e.mu.Lock()
 			e.fail = false
 			e.mu.Unlock()
-			before := e.count()
-			waitFor(t, "updates again", 5*time.Second, func() bool { return e.count() > before })
+			// Wait for the recovery's log line, not the count: a write counts
+			// before WriteCanary returns, and a stop in between ends the loop
+			// before it logs.
+			waitFor(t, "updates again", 5*time.Second, func() bool {
+				return strings.Contains(logs.String(), "the canary is updated again")
+			})
 			r.stop(t)
 			stopped := e.count()
 			time.Sleep(100 * time.Millisecond)
