@@ -12,7 +12,7 @@ The five headline metrics of PRD 10.3, for Postgres and MongoDB, for pentym, a b
 | 2 | Storage after 30 days of daily backups, against 30 dumps | A 10 GB dataset; each day changes 2% to 5% of the rows or documents (a seeded share, the same rows every run) and every tool takes its daily backup. Then the bytes under each tool's prefix in the bucket. pgBackRest and WAL-G need WAL archiving for consistent backups, so their totals include it; their backups alone are reported too |
 | 3 | Time to undo a drop, against a full restore | Every tool protects the dataset, a load runs for 2 minutes, then `DROP TABLE pgbench_accounts` (the largest table) or the `usertable` collection, and writes go on elsewhere for 2 minutes. Then each tool brings the data back, timed from the command's start until the table can be queried: pentym with `restore --before-event`, which keeps the later writes; the baseline by restoring its last dump into a new database; pgBackRest and WAL-G by point-in-time recovery into a new data directory; PBM by point-in-time restore in place |
 | 4 | Database overhead | Throughput and p50 and p99 latency of `pgbench` (TPC-B-like, 16 clients) or a YCSB workload A (half reads, half updates, 16 clients), for 5 minutes, at 50 GB: with nothing running; with pentym's agent capturing; capturing while base backups run back to back, unthrottled and at `max_rate: 50MB/s`; and while each other tool's backups run back to back |
-| 5 | Capture lag | pentym's agent capturing while a fixed-rate write load runs, at 500, 2,000 and 8,000 transactions or updates per second. Postgres: `flush_lag` of pentym's walsender, sampled every second; pentym confirms WAL only once it is stored in the repository, so this is how long a change waits to be safe. MongoDB: the newest oplog entry's time against the newest stored batch's last entry, read from its key in the bucket, every second |
+| 5 | Capture lag | pentym's agent capturing while a fixed-rate write load runs, at 500, 2,000 and 8,000 transactions or updates per second. Every second, the age of the newest change stored in the bucket: what a crash at that moment would lose. Postgres: the server's flushed WAL position is noted every second; the newest stored segment's key gives how far the stored WAL reaches, and the lag is the time since the server reached that position, between notes in proportion to the WAL written. MongoDB: the newest oplog entry's time against the newest stored batch's last entry, read from its key. The walsender's `flush_lag` is not used: pentym confirms WAL just after storing it, so `flush_lag` shows the upload's time, not how long a change waits to be safe |
 
 Each measurement runs 3 times; the published figure is the median, with the minimum and maximum beside it in the summary.
 
@@ -49,14 +49,14 @@ Each run records the actual hardware and every version in `environment.json` bes
 
    ```sh
    git clone https://github.com/HakeemTheEmperor/pentymento && cd pentymento
-   sudo BENCH_NVME=/dev/nvme1n1 bash bench/bootstrap.sh
+   sudo BENCH_NVME=/dev/nvme0n1 bash bench/bootstrap.sh   # the ~1.7T disk lsblk shows
    cp bench/bench.env.example bench/bench.env   # set BENCH_S3_BUCKET and BENCH_S3_REGION
    sudo make bench-setup
    sudo make bench SCALE=small BENCH_OUT=/tmp/check   # minutes: checks every scenario
    sudo make bench                                     # the full run
    ```
 
-   `lsblk` shows the instance-store device; it is erased. The full run takes about a day; run it in `tmux` or `screen`. `BENCHARGS="--metrics 2 --engines postgres"` runs part of it.
+   `lsblk` shows the instance-store device, about 1.7T with no partitions; its name changes between instances, and it is erased, so never name the root disk. [Run the benchmarks on AWS](../docs/benchmark-on-aws.md) gives every step, from launching the instance. The full run takes about a day; run it in `tmux` or `screen`. `BENCHARGS="--metrics 2 --engines postgres"` runs part of it.
 4. Copy the results directory (`bench/results/<date>-full`) back, run `make bench-report`, and commit the directory, its `summary.md` and the README.
 
 Or register the instance as a GitHub self-hosted runner with the label `pentym-bench`, after steps 1 to 3's bootstrap and `bench/bench.env`, and start the `bench` workflow with `where: machine`: it runs the same commands and uploads the results directory as an artifact.
@@ -78,5 +78,5 @@ To check the harness without AWS, on any Ubuntu 24.04 with Docker, `sudo bash be
 - pgbench's TPC-B-like workload and YCSB workload A are synthetic; your write rate and row sizes decide what you see.
 - Peak memory through `getrusage` counts the largest single process among a command and its children, not their sum.
 - PBM runs logical backups: MongoDB Community has no hot physical backup.
-- Capture lag on MongoDB has a resolution of one second, from oplog timestamps.
+- Capture lag on MongoDB has a resolution of one second, from oplog timestamps. On Postgres it assumes WAL is written at an even pace within each second, as the fixed-rate load writes it.
 - Undo times include starting the side instance or the restored server, but not the time to notice the drop.

@@ -179,13 +179,19 @@ func percentile(values []float64, p float64) float64 {
 	return v[min(max(i, 0), len(v)-1)]
 }
 
-// sampleFlushLag samples pentym's capture lag once a second until ctx
-// ends. pentym confirms WAL to Postgres only once it is stored in the
-// repository, so the walsender's flush_lag, which Postgres measures from
-// each WAL position's local flush to that confirmation, is exactly the
-// time a change waits to be safe.
-func sampleFlushLag(ctx context.Context) []float64 {
+// sampleWALLag samples pentym's Postgres capture lag once a second until
+// ctx ends: the age of the newest change stored in the repository, as
+// MongoDB's is measured. Each second it notes the server's flushed WAL
+// position, reads how far the stored WAL reaches from the newest
+// segment's key in the bucket, and takes the time since the server
+// reached that position.
+//
+// The walsender's flush_lag is not used: it is the delay of the newest
+// position pentym confirms, and pentym confirms just after each store,
+// so it shows the upload's time, not how long a change waits to be safe.
+func sampleWALLag(ctx context.Context, e *Env, prefix string, segSize uint64, notes *walNotes) []float64 {
 	var out []float64
+	last := ""
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
@@ -193,16 +199,113 @@ func sampleFlushLag(ctx context.Context) []float64 {
 		case <-ctx.Done():
 			return out
 		case <-t.C:
-			v, err := psql(context.WithoutCancel(ctx), "postgres",
-				"SELECT coalesce(extract(epoch FROM flush_lag), 0) FROM pg_stat_replication WHERE application_name = 'pentym' AND state = 'streaming' LIMIT 1")
-			if err != nil || v == "" {
+			bg := context.WithoutCancel(ctx)
+			now, err := notes.note(bg)
+			if err != nil {
 				continue
 			}
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				out = append(out, f)
+			k, err := newestKey(bg, e.S3, e.C.S3.Bucket, prefix+"/wal/", last)
+			if err != nil || k == "" {
+				continue
+			}
+			last = k
+			stored, ok := walKeyEnd(k, segSize)
+			if !ok {
+				continue
+			}
+			if at, ok := notes.reached(stored); ok {
+				out = append(out, now.Sub(at).Seconds())
 			}
 		}
 	}
+}
+
+// walNote is how far the server's flushed WAL reached at a moment.
+type walNote struct {
+	at  time.Time
+	lsn uint64
+}
+
+// walNotes are notes of the server's WAL position, oldest first, to find
+// when it reached a stored position.
+type walNotes []walNote
+
+// note notes the server's flushed WAL position now, and returns the time.
+func (n *walNotes) note(ctx context.Context) (time.Time, error) {
+	at := time.Now()
+	v, err := psql(ctx, "postgres", "SELECT pg_current_wal_flush_lsn()")
+	if err != nil {
+		return at, err
+	}
+	lsn, ok := parseLSN(v)
+	if !ok {
+		return at, fmt.Errorf("pg_current_wal_flush_lsn() gave %q", v)
+	}
+	*n = append(*n, walNote{at: at, lsn: lsn})
+	return at, nil
+}
+
+// reached returns when the server's WAL reached lsn: between the last note
+// at or before lsn and the next, in proportion to the WAL between them, as
+// a fixed-rate load writes it; or the newest note's time when lsn is past
+// it. It is false when lsn precedes every note. Notes before the one found
+// are forgotten, as stored positions only grow.
+func (n *walNotes) reached(lsn uint64) (time.Time, bool) {
+	s := *n
+	i := sort.Search(len(s), func(i int) bool { return s[i].lsn > lsn }) - 1
+	if i < 0 {
+		return time.Time{}, false
+	}
+	*n = s[i:]
+	if i == len(s)-1 {
+		return s[i].at, true
+	}
+	a, b := s[i], s[i+1]
+	frac := float64(lsn-a.lsn) / float64(b.lsn-a.lsn)
+	return a.at.Add(time.Duration(frac * float64(b.at.Sub(a.at)))), true
+}
+
+// parseLSN reads a WAL position as Postgres prints it, such as 0/3000060.
+func parseLSN(s string) (uint64, bool) {
+	hi, lo, ok := strings.Cut(strings.TrimSpace(s), "/")
+	if !ok {
+		return 0, false
+	}
+	h, err1 := strconv.ParseUint(hi, 16, 32)
+	l, err2 := strconv.ParseUint(lo, 16, 32)
+	return h<<32 | l, err1 == nil && err2 == nil
+}
+
+// walKeyRE matches a stored WAL segment's key (docs/repository-format.md):
+// the segment's name, and a partial segment's end.
+var walKeyRE = regexp.MustCompile(`/[0-9A-F]{8}/[0-9A-F]{8}([0-9A-F]{8})([0-9A-F]{8})(?:\.partial-([0-9A-F]{16}))?\.zst\.enc$`)
+
+// walKeyEnd is the WAL position a stored segment's key reaches: a partial
+// segment's end, or the end of a complete segment of segSize bytes.
+func walKeyEnd(key string, segSize uint64) (uint64, bool) {
+	m := walKeyRE.FindStringSubmatch(key)
+	if m == nil || segSize == 0 {
+		return 0, false
+	}
+	if m[3] != "" {
+		v, err := strconv.ParseUint(m[3], 16, 64)
+		return v, err == nil
+	}
+	log, err1 := strconv.ParseUint(m[1], 16, 32)
+	seg, err2 := strconv.ParseUint(m[2], 16, 32)
+	if err1 != nil || err2 != nil {
+		return 0, false
+	}
+	return (log*(1<<32/segSize) + seg + 1) * segSize, true
+}
+
+// pgWALSegmentSize is the server's WAL segment size in bytes.
+func pgWALSegmentSize(ctx context.Context) (uint64, error) {
+	v, err := psql(ctx, "postgres", "SELECT setting FROM pg_settings WHERE name = 'wal_segment_size'")
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(v, 10, 64)
 }
 
 // setArchiveCommand points Postgres's archiving at the reference tools

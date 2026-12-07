@@ -63,11 +63,14 @@ func logf(format string, a ...any) {
 }
 
 // run runs a command to its end and measures it. Its output is returned
-// unless Stdout takes it; stderr is kept for errors.
+// unless Stdout takes it; stderr is kept for errors. When ctx ends, every
+// process the command started is stopped, not only the first: bash does
+// not pass SIGTERM on to a pipeline, which would otherwise run on.
 func run(ctx context.Context, c Cmd) (string, Measure, error) {
 	argv := c.argv()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- the harness's own commands
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	ownGroup(cmd)
+	cmd.Cancel = func() error { return signalGroup(cmd, syscall.SIGTERM) }
 	cmd.WaitDelay = 30 * time.Second
 	if c.User == "" {
 		cmd.Env = append(os.Environ(), c.Env...)

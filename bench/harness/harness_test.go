@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,6 +105,66 @@ func TestProcAndKeys(t *testing.T) {
 	}
 	if _, ok := oplogKeySeconds("run/oplog/x/garbage"); ok {
 		t.Error("garbage key parsed")
+	}
+}
+
+// TestWALKeyEnd: how far stored WAL reaches, from the keys pentym writes
+// (docs/repository-format.md); the last key in the bucket's order is the
+// furthest.
+func TestWALKeyEnd(t *testing.T) {
+	const seg = 16 << 20
+	dir := "run/m5/wal/0123456789abcdef/00000001/"
+	keys := []string{ // in the bucket's order
+		dir + "000000010000000000000003.partial-0000000003001234.zst.enc",
+		dir + "000000010000000000000003.partial-0000000003F00000.zst.enc",
+		dir + "000000010000000000000003.zst.enc",
+		dir + "0000000100000002000000FF.zst.enc",
+		dir + "000000010000000300000000.partial-0000000300000100.zst.enc",
+	}
+	want := []uint64{0x3001234, 0x3F00000, 0x4000000, 0x300000000, 0x300000100}
+	for i, k := range keys {
+		if got, ok := walKeyEnd(k, seg); !ok || got != want[i] {
+			t.Errorf("walKeyEnd(%s) = %#x, %v; want %#x", k, got, ok, want[i])
+		}
+	}
+	if !slices.IsSorted(keys) || !slices.IsSorted(want) {
+		t.Error("the keys' order in the bucket is not the order of how far they reach")
+	}
+	for _, k := range []string{"run/m5/wal/0123456789abcdef/00000001.history.zst.enc", "run/m5/wal/garbage"} {
+		if _, ok := walKeyEnd(k, seg); ok {
+			t.Errorf("walKeyEnd(%s) parsed", k)
+		}
+	}
+	if v, ok := parseLSN("1A/3000060\n"); !ok || v != 0x1A03000060 {
+		t.Errorf("parseLSN = %#x, %v", v, ok)
+	}
+	if _, ok := parseLSN("garbage"); ok {
+		t.Error("parseLSN parsed garbage")
+	}
+}
+
+// TestWALNotesReached: when the server reached a stored position,
+// between notes in proportion to the WAL between them.
+func TestWALNotesReached(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	n := walNotes{{t0, 100}, {t0.Add(time.Second), 300}, {t0.Add(2 * time.Second), 500}}
+	for _, tt := range []struct {
+		lsn  uint64
+		want time.Time
+		ok   bool
+	}{
+		{50, time.Time{}, false},                     // before every note
+		{200, t0.Add(500 * time.Millisecond), true},  // halfway between the first two
+		{300, t0.Add(time.Second), true},             // on a note
+		{450, t0.Add(1750 * time.Millisecond), true}, // between the last two
+		{600, t0.Add(2 * time.Second), true},         // past the newest note
+	} {
+		if got, ok := n.reached(tt.lsn); ok != tt.ok || !got.Equal(tt.want) {
+			t.Errorf("reached(%d) = %v, %v; want %v, %v", tt.lsn, got, ok, tt.want, tt.ok)
+		}
+	}
+	if len(n) != 1 || n[0].lsn != 500 {
+		t.Errorf("notes kept = %v; want only the newest", n)
 	}
 }
 
