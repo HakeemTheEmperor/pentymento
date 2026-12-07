@@ -540,7 +540,8 @@ func overhead(ctx context.Context, e *Env, engine string, gb float64, cond condi
 }
 
 // lag runs pentym's agent and a fixed-rate write load at each rate,
-// sampling the capture lag every second.
+// sampling the capture lag every second: the age of the newest change
+// stored in the repository.
 func lag(ctx context.Context, e *Env, engine string, gb float64, run int) error {
 	t := &pentymTool{}
 	prefix := e.prefix("m5", engine, run)
@@ -556,13 +557,25 @@ func lag(ctx context.Context, e *Env, engine string, gb float64, run int) error 
 		return err
 	}
 	defer func() { _ = stop() }()
+	// Postgres's lag needs when the server reached each WAL position: the
+	// notes span every rate, from before the first load.
+	var segSize uint64
+	notes := &walNotes{}
+	if engine == "postgres" {
+		if segSize, err = pgWALSegmentSize(ctx); err != nil {
+			return err
+		}
+		if _, err := notes.note(ctx); err != nil {
+			return err
+		}
+	}
 	for _, rate := range e.C.Scale.Rates {
 		r := Record{Metric: mLag, Engine: engine, Tool: "pentym", Case: fmt.Sprintf("%d/s", rate), SizeGB: gb, Run: run}
 		sctx, cancel := context.WithCancel(ctx)
 		samples := make(chan []float64, 1)
 		go func() {
 			if engine == "postgres" {
-				samples <- sampleFlushLag(sctx)
+				samples <- sampleWALLag(sctx, e, prefix, segSize, notes)
 			} else {
 				samples <- sampleOplogLag(sctx, e, prefix)
 			}
