@@ -6,9 +6,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -240,6 +242,11 @@ func undoDrop(ctx context.Context, e *Env, engine string, gb float64, size int64
 		undoable = append(undoable, t)
 	}
 	cleanup()
+	if engine == "postgres" {
+		if err := stopArchiving(ctx, e); err != nil {
+			return err
+		}
+	}
 	for _, t := range undoable {
 		r := Record{Metric: mUndo, Engine: engine, Tool: t.Name(), SizeGB: gb, Run: run}
 		logf("%s: undoing the drop", t.Name())
@@ -254,6 +261,29 @@ func undoDrop(ctx context.Context, e *Env, engine string, gb float64, size int64
 		e.Rec.add(r)
 	}
 	return restoreDropped(ctx, e, engine, gb)
+}
+
+// stopArchiving turns the reference tools' WAL archiving off and waits
+// until no archive command still runs. Once every tool can restore to
+// before the drop, archiving only competes with the undos being timed:
+// pentym's and the baseline's write the table back into the live server,
+// and pgBackRest and WAL-G would compress and upload all that WAL.
+func stopArchiving(ctx context.Context, e *Env) error {
+	clear(e.archive)
+	if err := setArchiveCommand(ctx, nil); err != nil {
+		return err
+	}
+	return waitFor(ctx, "WAL archiving to stop", e.C.Scale.ReadyLimit, 2*time.Second, func() error {
+		out, err := must(ctx, Cmd{Name: "pgrep", Args: []string{"-f", "archive-push|wal-push"}})
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() == 1 {
+			return nil // pgrep found none
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("archive commands still run: pids %s", strings.Join(strings.Fields(out), " "))
+	})
 }
 
 // writeLoad runs the engine's normal write load for d.

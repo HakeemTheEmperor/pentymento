@@ -113,7 +113,11 @@ func pgbench(ctx context.Context, d time.Duration, clients, rate int) (Load, err
 	if err != nil {
 		return Load{}, err
 	}
-	l := Load{TPS: parseTPS(out)}
+	tps, err := parseTPS(out)
+	if err != nil {
+		return Load{}, err
+	}
+	l := Load{TPS: tps}
 	lat, err := readPgbenchLogs(dir)
 	if err != nil {
 		return l, err
@@ -124,14 +128,14 @@ func pgbench(ctx context.Context, d time.Duration, clients, rate int) (Load, err
 
 var tpsRE = regexp.MustCompile(`tps = ([0-9.]+) \(without initial connection time\)`)
 
-// parseTPS reads pgbench's throughput line.
-func parseTPS(out string) float64 {
+// parseTPS reads pgbench's throughput line. Without one it fails, rather
+// than record a throughput of 0.
+func parseTPS(out string) (float64, error) {
 	m := tpsRE.FindStringSubmatch(out)
 	if m == nil {
-		return 0
+		return 0, fmt.Errorf("pgbench printed no throughput line: %s", tail(out, 300))
 	}
-	v, _ := strconv.ParseFloat(m[1], 64)
-	return v
+	return strconv.ParseFloat(m[1], 64)
 }
 
 // readPgbenchLogs reads every transaction's latency, in microseconds,

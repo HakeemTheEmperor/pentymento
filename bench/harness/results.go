@@ -155,7 +155,9 @@ func describe(ctx context.Context, c *Config) Environment {
 			e.Versions[name] = strings.SplitN(v, "\n", 2)[0]
 		}
 	}
-	e.S3 = c.S3.Region + " " + c.S3.Bucket
+	// The region, not the bucket: its name is the operator's own, and
+	// these results are published.
+	e.S3 = c.S3.Region
 	if c.S3.Endpoint != "" {
 		e.S3 += " at " + c.S3.Endpoint
 	}
