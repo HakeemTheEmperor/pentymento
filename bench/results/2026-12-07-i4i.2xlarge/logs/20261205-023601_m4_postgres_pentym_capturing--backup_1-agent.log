@@ -1,0 +1,10 @@
+{"time":"2026-12-05T04:39:46.656811908Z","level":"INFO","msg":"control socket open","socket":"/mnt/nvme/bench/work/agent.sock","health_listen":"127.0.0.1:9187","target":"","job":"","run_id":"","component":""}
+{"time":"2026-12-05T04:39:46.698616307Z","level":"INFO","msg":"agent started","component":"agent","agent_id":"8ad817bdf190c2be","host":"ip-172-31-36-243","targets":1,"target":"","job":"","run_id":""}
+{"time":"2026-12-05T04:39:46.765225737Z","level":"INFO","msg":"holding the capture lease","component":"agent","target":"bench-pg","generation":1,"job":"","run_id":""}
+{"time":"2026-12-05T04:39:46.776343472Z","level":"WARN","msg":"taking a base backup","component":"agent","target":"bench-pg","why":"capture is starting without a checkpoint to continue from","job":"","run_id":""}
+{"time":"2026-12-05T04:39:46.78984601Z","level":"INFO","msg":"job started","target":"bench-pg","job":"backup","run_id":"72f270b87e92","component":"backup"}
+{"time":"2026-12-05T04:41:27.303144954Z","level":"INFO","msg":"job finished","target":"bench-pg","job":"backup","run_id":"72f270b87e92","component":"backup","duration":100513294561}
+
+Session terminated, killing shell...{"time":"2026-12-05T04:46:35.256536489Z","level":"INFO","msg":"agent stopping","component":"agent","target":"","job":"","run_id":""}
+{"time":"2026-12-05T04:46:35.853434122Z","level":"INFO","msg":"agent stopped","component":"agent","target":"","job":"","run_id":""}
+ ...killed.

@@ -1,0 +1,11 @@
+{"time":"2026-12-07T16:52:35.974731884Z","level":"INFO","msg":"control socket open","socket":"/mnt/nvme/bench/work/agent.sock","health_listen":"127.0.0.1:9187","target":"","job":"","run_id":"","component":""}
+{"time":"2026-12-07T16:52:36.004790613Z","level":"INFO","msg":"agent started","component":"agent","agent_id":"76bf54f75c9cb32e","host":"ip-172-31-32-10","targets":1,"target":"","job":"","run_id":""}
+{"time":"2026-12-07T16:52:36.076563952Z","level":"INFO","msg":"holding the capture lease","component":"agent","target":"bench-mg","generation":1,"job":"","run_id":""}
+{"time":"2026-12-07T16:52:36.095516758Z","level":"WARN","msg":"taking a base backup","component":"agent","target":"bench-mg","why":"capture is starting without a checkpoint to continue from","job":"","run_id":""}
+{"time":"2026-12-07T16:52:36.114976123Z","level":"INFO","msg":"job started","target":"bench-mg","job":"backup","run_id":"5dfe3b812013","component":"backup"}
+{"time":"2026-12-07T16:53:06.104340931Z","level":"ERROR","msg":"the oplog window is critical","component":"agent","target":"bench-mg","window":"5m13s","lag":"6s","advice":"enlarge the oplog (replSetResizeOplog) so a stopped agent can catch up before entries are overwritten","job":"","run_id":""}
+{"time":"2026-12-07T16:59:50.04948658Z","level":"INFO","msg":"job finished","target":"bench-mg","job":"backup","run_id":"5dfe3b812013","component":"backup","duration":433934504344}
+{"time":"2026-12-07T17:14:51.331007939Z","level":"INFO","msg":"agent stopping","component":"agent","target":"","job":"","run_id":""}
+
+Session terminated, killing shell...{"time":"2026-12-07T17:14:51.486773675Z","level":"INFO","msg":"agent stopped","component":"agent","target":"","job":"","run_id":""}
+ ...killed.

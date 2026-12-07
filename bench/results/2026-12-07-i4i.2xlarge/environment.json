@@ -1,0 +1,22 @@
+{
+  "scale": "full",
+  "runs": 1,
+  "start": "2026-12-04T15:52:19.869803662Z",
+  "instance_type": "i4i.2xlarge",
+  "region": "us-east-1",
+  "cpu": "Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz",
+  "cpus": 8,
+  "memory_bytes": 66328850432,
+  "disk": "Amazon EC2 NVMe Instance Storage  1.7T",
+  "kernel": "7.0.0-1018-aws (first machine), 7.0.0-1021-aws (second)",
+  "versions": {
+    "mongod": "db version v8.0.38",
+    "mongodump": "mongodump version: 100.20.1",
+    "pbm": "2.17.0",
+    "pentym": "pentym dev (commits 4ba2740 and cdadd66, go1.26.11, linux/amd64; pentym's code is the same in both)",
+    "pgbackrest": "pgBackRest 2.60.1",
+    "postgres": "postgres (PostgreSQL) 17.12 (Ubuntu 17.12-1.pgdg24.04+1)",
+    "wal-g": "wal-g version v3.0.10\tc4f30d4\t2026.11.17_20:44:42\tPostgreSQL"
+  },
+  "s3": "us-east-1"
+}

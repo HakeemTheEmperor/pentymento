@@ -52,7 +52,15 @@ sudo pentym status
 
 <!-- bench:begin: written by `make bench-report` from bench/results; do not edit -->
 
-Benchmarks are measured with `make bench` on documented hardware and published here, with their raw data in [bench/](bench/README.md), alongside v1.0. Until then this section has no figures.
+| Metric | Postgres | MongoDB |
+| --- | --- | --- |
+| Peak memory of a pentym backup | 559 MiB at 10 GB, 591 MiB at 50 GB, 570 MiB at 100 GB | 596 MiB at 10 GB, 593 MiB at 50 GB, 621 MiB at 100 GB |
+| Storage after daily backups | 45.5 GB for 30 daily snapshots of 9.8 GB, against 23.6 GB of gzipped dumps | 207.7 GB for 30 daily snapshots of 10.5 GB, against 212.7 GB of gzipped dumps |
+| Time to undo a drop | 21m 42s at 100 GB, later writes kept; restoring the last dump: 14m 11s, later writes lost | 1h 10m at 100 GB, later writes kept; restoring the last dump: 31m 21s, later writes lost |
+| Database overhead | agent off: p99 1.9 ms; capturing: -9.6% throughput, p99 2.4 ms; capturing + backup at 50MB/s: -15.0% throughput, p99 3.4 ms; capturing + backup: -32.1% throughput, p99 4.4 ms | agent off: p99 6.1 ms; capturing: -0.0% throughput, p99 6.2 ms; capturing + backup at 50MB/s: -18.0% throughput, p99 8.9 ms; capturing + backup: -19.0% throughput, p99 8.9 ms |
+| Capture lag | 500/s: p50 1.1 s, p99 2.3 s; 2000/s: p50 0.4 s, p99 0.8 s; 8000/s: p50 13 s, p99 17 s | 500/s: p50 5.0 s, p99 11 s; 2000/s: p50 3.0 s, p99 8.0 s; 8000/s: p50 2.0 s, p99 8.0 s |
+
+One run on i4i.2xlarge in us-east-1 (Intel(R) Xeon(R) Platinum 8375C CPU @ 2.90GHz, 8 vCPU, 66.3 GB), 2026-12-04. Every tool, the reference tools included, with ranges and raw data: [bench/results/2026-12-07-i4i.2xlarge/summary.md](bench/results/2026-12-07-i4i.2xlarge/summary.md).
 
 <!-- bench:end -->
 
