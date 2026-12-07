@@ -285,9 +285,9 @@ func TestStepDown(t *testing.T) {
 	if took := time.Since(lost); took >= fastTimings.Length {
 		t.Errorf("capture stopped %s after renewals began to fail; it must stop before the lease length", took)
 	}
-	if h.holder("prod-pg") != "" {
-		t.Error("the agent still reports the lease")
-	}
+	// The agent reports the lease lost just after capture stops, not at
+	// the same moment.
+	waitFor(t, "the agent to report the lease lost", time.Second, func() bool { return h.holder("prod-pg") == "" })
 	fb.fail.Store(false)
 	// Its own record stood unchanged while it failed: it takes the lease
 	// again after the lease length, like any candidate.
