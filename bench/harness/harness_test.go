@@ -47,8 +47,11 @@ func TestPercentile(t *testing.T) {
 
 func TestPgbenchParsing(t *testing.T) {
 	out := "transaction type: <builtin: TPC-B (sort of)>\nlatency average = 4.211 ms\ninitial connection time = 9.0 ms\ntps = 3792.514873 (without initial connection time)\n"
-	if v := parseTPS(out); v != 3792.514873 {
-		t.Errorf("tps = %v", v)
+	if v, err := parseTPS(out); err != nil || v != 3792.514873 {
+		t.Errorf("tps = %v, %v", v, err)
+	}
+	if v, err := parseTPS("pgbench: error: connection failed\n"); err == nil {
+		t.Errorf("no throughput line gave %v and no error", v)
 	}
 	log := "0 1 4211 0 1700000000 12345\n0 2 3999 0 1700000000 22345\n1 1 skipped 0 1700000000 1 5\nbad line\n"
 	lat := parsePgbenchLog(bufio.NewScanner(strings.NewReader(log)))
@@ -246,8 +249,12 @@ func fakeRun() (Environment, []Record) {
 
 func TestSummary(t *testing.T) {
 	env, recs := fakeRun()
-	s := summary(env, recs)
+	s := summary(env, recs, false)
+	if strings.Contains(s, "notes.md") {
+		t.Errorf("summary links notes.md it was told is not there:\n%s", s)
+	}
 	for _, want := range []string{
+		"median of 3 runs, with the minimum and maximum in brackets",
 		"| Instance | i4i.2xlarge, us-east-1 |",
 		"| Postgres | pentym | 10 GB | 10.0 GB | 62 MiB (61 MiB–63 MiB) | 16m 40s | — |",
 		"| Postgres | dump + gzip + upload | 10.0 GB | 30 | 90.0 GB | — |",
@@ -258,6 +265,21 @@ func TestSummary(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("summary lacks %q:\n%s", want, s)
 		}
+	}
+	env.Runs = 1
+	s = summary(env, recs, true)
+	for _, want := range []string{"one run of each measurement.", "[notes.md](notes.md)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("a one-run summary with notes lacks %q:\n%s", want, s)
+		}
+	}
+}
+
+func TestHeadlineOneRun(t *testing.T) {
+	env, recs := fakeRun()
+	env.Runs = 1
+	if h := headline(env, recs, "bench/results/x"); !strings.Contains(h, "One run on i4i.2xlarge in us-east-1") {
+		t.Errorf("headline for one run:\n%s", h)
 	}
 }
 

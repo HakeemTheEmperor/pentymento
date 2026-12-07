@@ -138,14 +138,23 @@ var toolLabel = map[string]string{
 
 var engineLabel = map[string]string{"postgres": "Postgres", "mongodb": "MongoDB"}
 
-// summary renders every measurement of a run as Markdown tables.
-func summary(env Environment, recs []Record) string {
+// summary renders every measurement of a run as Markdown tables; notes
+// says the run has a notes.md beside it, which it links.
+func summary(env Environment, recs []Record, notes bool) string {
 	gs := groups(recs)
 	var b strings.Builder
 	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 	w("# Benchmark results, %s", env.Start.Format("2006-01-02"))
 	w("")
-	w("Measured with `make bench` (bench/README.md): median of %d runs, with the minimum and maximum in brackets.", env.Runs)
+	if env.Runs == 1 {
+		w("Measured with `make bench` (bench/README.md): one run of each measurement.")
+	} else {
+		w("Measured with `make bench` (bench/README.md): median of %d runs, with the minimum and maximum in brackets.", env.Runs)
+	}
+	if notes {
+		w("")
+		w("How this run was put together, and what to know reading it: [notes.md](notes.md).")
+	}
 	w("")
 	w("| Machine | |")
 	w("| --- | --- |")
@@ -329,8 +338,12 @@ func headline(env Environment, recs []Record, dir string) string {
 	for _, r := range rows {
 		b.WriteString(r + "\n")
 	}
-	fmt.Fprintf(&b, "\nMedians of %d runs on %s in %s (%s, %d vCPU, %s), %s. Every tool, the reference tools included, with ranges and raw data: [%s](%s).\n",
-		env.Runs, orUnknown(env.InstanceType), orUnknown(env.Region), orUnknown(env.CPU), env.CPUs, fmtBytes(float64(env.MemoryBytes)),
+	runs := fmt.Sprintf("Medians of %d runs", env.Runs)
+	if env.Runs == 1 {
+		runs = "One run"
+	}
+	fmt.Fprintf(&b, "\n%s on %s in %s (%s, %d vCPU, %s), %s. Every tool, the reference tools included, with ranges and raw data: [%s](%s).\n",
+		runs, orUnknown(env.InstanceType), orUnknown(env.Region), orUnknown(env.CPU), env.CPUs, fmtBytes(float64(env.MemoryBytes)),
 		env.Start.Format("2006-01-02"), filepath.ToSlash(filepath.Join(dir, "summary.md")), filepath.ToSlash(filepath.Join(dir, "summary.md")))
 	return b.String()
 }
@@ -433,7 +446,8 @@ func cmdReport(args []string) error {
 		if err := json.Unmarshal(b, &env); err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(d, "summary.md"), []byte(summary(env, recs)), 0o644); err != nil { // #nosec G306 -- published results
+		_, err = os.Stat(filepath.Join(d, "notes.md"))
+		if err := os.WriteFile(filepath.Join(d, "summary.md"), []byte(summary(env, recs, err == nil)), 0o644); err != nil { // #nosec G306 -- published results
 			return err
 		}
 		logf("wrote %s", filepath.Join(d, "summary.md"))

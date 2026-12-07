@@ -415,15 +415,27 @@ func (*pgbackrestTool) Ready(ctx context.Context, e *Env, _, _ string, d Drop) e
 	return waitArchived(ctx, d, e.C.Scale.ReadyLimit)
 }
 
+// Undo restores into a second cluster beside the live one. The restore
+// deletes the stanza's spool path before it starts, so it gets its own:
+// the live cluster's asynchronous archive-push is still writing to the
+// configured one, and the deletion fails with "Directory not empty" when
+// a file arrives during it.
 func (t *pgbackrestTool) Undo(ctx context.Context, e *Env, _, _ string, d Drop) (Measure, error) {
 	dir := filepath.Join(e.C.Data, "pgrestore")
+	spool := filepath.Join(e.C.Data, "pgrestore-spool")
 	stopRestoredPG(ctx, e.C.PGBin, dir)
-	if _, err := must(ctx, Cmd{Name: "install", Args: []string{"-d", "-m", "0700", "-o", "postgres", "-g", "postgres", dir}}); err != nil {
-		return Measure{}, err
+	_ = os.RemoveAll(spool)
+	for _, p := range []string{dir, spool} {
+		if _, err := must(ctx, Cmd{Name: "install", Args: []string{"-d", "-m", "0700", "-o", "postgres", "-g", "postgres", p}}); err != nil {
+			return Measure{}, err
+		}
 	}
-	defer stopRestoredPG(context.WithoutCancel(ctx), e.C.PGBin, dir)
+	defer func() {
+		stopRestoredPG(context.WithoutCancel(ctx), e.C.PGBin, dir)
+		_ = os.RemoveAll(spool)
+	}()
 	begin := time.Now()
-	_, m, err := run(ctx, Cmd{Name: "pgbackrest", Args: []string{"--stanza=bench", "--pg1-path=" + dir, "--type=time",
+	_, m, err := run(ctx, Cmd{Name: "pgbackrest", Args: []string{"--stanza=bench", "--pg1-path=" + dir, "--spool-path=" + spool, "--type=time",
 		"--target=" + d.Before.UTC().Format("2006-01-02 15:04:05.000000+00"), "--target-action=promote", "--archive-mode=off", "restore"}, User: "postgres"})
 	if err != nil {
 		return m, err
