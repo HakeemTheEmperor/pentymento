@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Toluwalase Akinyemi
 
-# Nightly pipeline (PRD 10.2): the full database version matrix, plus chaos,
-# long fuzzing, soak and golden-repository jobs, which later chunks fill in.
+# Nightly pipeline (PRD 10.2): the full database version matrix, chaos
+# tests, long fuzzing, the soak test and the golden repositories.
 
 name: nightly
 
@@ -93,25 +93,83 @@ jobs:
       - run: go test ./internal/repo/ -run '^TestRepositoryModel(Local)?$' -v -timeout 50m -rapid.checks=500
 
   chaos:
-    # Placeholder: kill, crash and network-fault tests.
+    # pentym killed at random moments, its network cut and slowed, its disk
+    # filled, and leases raced (PRD 10.1). Each test logs the seed of its
+    # random choices; PENTYM_TEST_CHAOS_SEED repeats them.
     name: chaos
     runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PENTYM_TEST_POSTGRES: "17"
+      PENTYM_TEST_MONGODB: "8.0"
+      PENTYM_TEST_PROVIDERS: docker
+      PENTYM_TEST_CHAOS: "60"
     steps:
-      - run: echo "no chaos tests yet"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # A MongoDB snapshot needs mongodump on this machine.
+      - name: install mongodump
+        run: |
+          mkdir -p "$HOME/mongodb/bin"
+          id=$(docker create "mongo:${PENTYM_TEST_MONGODB}")
+          docker cp "$id:/usr/bin/mongodump" "$HOME/mongodb/bin/mongodump"
+          docker cp "$id:/usr/bin/mongorestore" "$HOME/mongodb/bin/mongorestore"
+          docker cp "$id:/usr/bin/mongod" "$HOME/mongodb/bin/mongod"
+          docker rm "$id"
+          echo "PENTYM_TEST_MONGODB_BIN=$HOME/mongodb/bin" >> "$GITHUB_ENV"
+      - run: go test -tags integration -run '^TestChaos' -count=1 -v -timeout 110m ./cmd/pentym/
 
   fuzz:
-    # Placeholder: long fuzzing of every byte parser.
+    # Every byte parser, for ten minutes each. A failing input is kept as
+    # an artifact: committed under its package's testdata/fuzz, it becomes
+    # a regression test.
     name: fuzz
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     steps:
-      - run: echo "no fuzz targets yet"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make fuzz FUZZTIME=10m
+      - name: keep failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: fuzz-failures
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
 
   soak:
-    # Placeholder: hours under load with random kills.
-    name: soak
+    # The agent under load for three hours with random kills: flat memory,
+    # bounded lag, stable goroutines, and every row restored at the end
+    # (PRD 10.1).
+    name: soak (3 hours)
     runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      PENTYM_TEST_POSTGRES: "17"
+      PENTYM_TEST_MONGODB: "8.0"
+      PENTYM_TEST_PROVIDERS: docker
+      PENTYM_TEST_SOAK: 3h
     steps:
-      - run: echo "no soak test yet"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # A MongoDB snapshot needs mongodump on this machine.
+      - name: install mongodump
+        run: |
+          mkdir -p "$HOME/mongodb/bin"
+          id=$(docker create "mongo:${PENTYM_TEST_MONGODB}")
+          docker cp "$id:/usr/bin/mongodump" "$HOME/mongodb/bin/mongodump"
+          docker cp "$id:/usr/bin/mongorestore" "$HOME/mongodb/bin/mongorestore"
+          docker cp "$id:/usr/bin/mongod" "$HOME/mongodb/bin/mongod"
+          docker rm "$id"
+          echo "PENTYM_TEST_MONGODB_BIN=$HOME/mongodb/bin" >> "$GITHUB_ENV"
+      - run: go test -tags integration -run '^TestSoak$' -count=1 -v -timeout 230m ./cmd/pentym/
 
   links:
     # Build Order C33: external links in the documentation. Relative links,
@@ -135,8 +193,29 @@ jobs:
             './**/*.md'
 
   golden:
-    # Placeholder: golden repositories must stay readable.
+    # The repositories of earlier releases must stay readable, and restore
+    # (PRD 10.1). Every pull request reads them too, without restoring.
     name: golden repositories
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PENTYM_TEST_POSTGRES: "17"
+      PENTYM_TEST_MONGODB: "8.0"
+      PENTYM_TEST_PROVIDERS: docker
+      PENTYM_TEST_GOLDEN: "1"
     steps:
-      - run: echo "no golden repositories yet"
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      # A MongoDB snapshot needs mongodump on this machine.
+      - name: install mongodump
+        run: |
+          mkdir -p "$HOME/mongodb/bin"
+          id=$(docker create "mongo:${PENTYM_TEST_MONGODB}")
+          docker cp "$id:/usr/bin/mongodump" "$HOME/mongodb/bin/mongodump"
+          docker cp "$id:/usr/bin/mongorestore" "$HOME/mongodb/bin/mongorestore"
+          docker cp "$id:/usr/bin/mongod" "$HOME/mongodb/bin/mongod"
+          docker rm "$id"
+          echo "PENTYM_TEST_MONGODB_BIN=$HOME/mongodb/bin" >> "$GITHUB_ENV"
+      - run: go test -tags integration -run '^TestGolden' -count=1 -v -timeout 25m ./cmd/pentym/
