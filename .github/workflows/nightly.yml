@@ -109,9 +109,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # A MongoDB snapshot needs mongodump on this machine.
-      - name: install mongodump
+      # Verify needs pg_amcheck, and MongoDB snapshots mongodump, on this
+      # machine.
+      - name: install database tools
         run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y "postgresql-${PENTYM_TEST_POSTGRES}"
+          "/usr/lib/postgresql/${PENTYM_TEST_POSTGRES}/bin/pg_amcheck" --version
+          echo "PENTYM_TEST_POSTGRES_BIN=/usr/lib/postgresql/${PENTYM_TEST_POSTGRES}/bin" >> "$GITHUB_ENV"
           mkdir -p "$HOME/mongodb/bin"
           id=$(docker create "mongo:${PENTYM_TEST_MONGODB}")
           docker cp "$id:/usr/bin/mongodump" "$HOME/mongodb/bin/mongodump"
@@ -159,9 +164,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # A MongoDB snapshot needs mongodump on this machine.
-      - name: install mongodump
+      # Verify needs pg_amcheck, and MongoDB snapshots mongodump, on this
+      # machine.
+      - name: install database tools
         run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y "postgresql-${PENTYM_TEST_POSTGRES}"
+          "/usr/lib/postgresql/${PENTYM_TEST_POSTGRES}/bin/pg_amcheck" --version
+          echo "PENTYM_TEST_POSTGRES_BIN=/usr/lib/postgresql/${PENTYM_TEST_POSTGRES}/bin" >> "$GITHUB_ENV"
           mkdir -p "$HOME/mongodb/bin"
           id=$(docker create "mongo:${PENTYM_TEST_MONGODB}")
           docker cp "$id:/usr/bin/mongodump" "$HOME/mongodb/bin/mongodump"
@@ -208,9 +218,14 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # A MongoDB snapshot needs mongodump on this machine.
-      - name: install mongodump
+      # Verify needs pg_amcheck, and MongoDB snapshots mongodump, on this
+      # machine.
+      - name: install database tools
         run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y "postgresql-${PENTYM_TEST_POSTGRES}"
+          "/usr/lib/postgresql/${PENTYM_TEST_POSTGRES}/bin/pg_amcheck" --version
+          echo "PENTYM_TEST_POSTGRES_BIN=/usr/lib/postgresql/${PENTYM_TEST_POSTGRES}/bin" >> "$GITHUB_ENV"
           mkdir -p "$HOME/mongodb/bin"
           id=$(docker create "mongo:${PENTYM_TEST_MONGODB}")
           docker cp "$id:/usr/bin/mongodump" "$HOME/mongodb/bin/mongodump"
