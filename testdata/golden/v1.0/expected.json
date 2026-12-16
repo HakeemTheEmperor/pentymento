@@ -1,0 +1,81 @@
+{
+  "snapshots": {
+    "demo-mg": [
+      {
+        "id": "01c8835f7481faf6afbb1eadf64b4748",
+        "engine_version": "8.0.38",
+        "size": 138721,
+        "end_position": "1797436298:6",
+        "pinned": true
+      },
+      {
+        "id": "6f243c45c66baa0848f26e36298c71a7",
+        "engine_version": "8.0.38",
+        "size": 138721,
+        "end_position": "1797436298:6",
+        "pinned": false
+      },
+      {
+        "id": "477ef7bbf0c85b0a9e5a05497b5f544f",
+        "engine_version": "8.0.38",
+        "size": 72066,
+        "end_position": "1797436320:100",
+        "pinned": false
+      }
+    ],
+    "demo-pg": [
+      {
+        "id": "7572dcdd56f72e34e919b383682ae527",
+        "engine_version": "17.12",
+        "size": 56737823,
+        "end_position": "0/4000120",
+        "pinned": false
+      },
+      {
+        "id": "ad3bcbaf9e66102e5ae9cb30439e42ec",
+        "engine_version": "17.12",
+        "size": 56737823,
+        "end_position": "0/6000120",
+        "pinned": false
+      },
+      {
+        "id": "8f383ca4f7fff33e6c4a332259d7e922",
+        "engine_version": "17.12",
+        "size": 56827935,
+        "end_position": "0/8000120",
+        "pinned": false
+      }
+    ]
+  },
+  "events": {
+    "demo-mg": [
+      {
+        "type": "drop",
+        "object": "shop.invoices",
+        "position": "1797436327:1"
+      }
+    ],
+    "demo-pg": [
+      {
+        "type": "DROP TABLE",
+        "object": "public.invoices",
+        "position": "0/900B070"
+      }
+    ]
+  },
+  "check": {
+    "slots": 3,
+    "full_slots": 2,
+    "index_files": 5,
+    "indexed_packs": 5,
+    "indexed_chunks": 57,
+    "packs_checked": 5,
+    "snapshots": 6,
+    "snapshot_chunks": 96,
+    "packs_read": 5,
+    "chunks_verified": 57,
+    "segments": 12,
+    "segments_read": 12,
+    "problems": []
+  }
+}

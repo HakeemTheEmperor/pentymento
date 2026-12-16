@@ -1,3 +1,6 @@
 # Keep LF line endings in the working tree on every platform, so gofmt,
 # goimports and the header check behave the same on Windows as in CI.
 * text=auto eol=lf
+
+# Repositories written by released versions, byte for byte.
+/testdata/golden/*/repo.tar binary
