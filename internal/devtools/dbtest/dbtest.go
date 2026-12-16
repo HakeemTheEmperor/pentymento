@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -97,6 +98,18 @@ func (p *Postgres) Exec(t testing.TB, cmd ...string) string {
 	return string(out)
 }
 
+// ExecContext runs a command inside the container until it ends or ctx
+// does, and returns its exit code and output. Unlike Exec it does not fail
+// the test, so it suits a load run in the background.
+func (p *Postgres) ExecContext(ctx context.Context, cmd ...string) (int, string, error) {
+	code, r, err := p.container.Exec(ctx, cmd, tcexec.Multiplexed())
+	if err != nil {
+		return code, "", err
+	}
+	out, _ := io.ReadAll(r)
+	return code, string(out), nil
+}
+
 // Psql runs a script with psql inside the container, as the superuser,
 // stopping at the first error, and returns its output. The script may hold
 // psql meta-commands such as \connect.
@@ -154,16 +167,26 @@ func (m *MongoDB) Mongosh(t testing.TB, script string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
+	out, err := m.MongoshContext(ctx, script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// MongoshContext is Mongosh returning an error instead of failing the
+// test, for callers that are not the test's goroutine.
+func (m *MongoDB) MongoshContext(ctx context.Context, script string) (string, error) {
 	uri := "mongodb://root:" + m.password + "@localhost:27017/admin?directConnection=true"
 	code, r, err := m.container.Exec(ctx, []string{"mongosh", "--quiet", uri, "--eval", script}, tcexec.Multiplexed())
 	if err != nil {
-		t.Fatalf("mongosh: %v", err)
+		return "", fmt.Errorf("mongosh: %w", err)
 	}
 	out, _ := io.ReadAll(r)
 	if code != 0 {
-		t.Fatalf("mongosh: exit code %d: %s", code, out)
+		return "", fmt.Errorf("mongosh: exit code %d: %s", code, out)
 	}
-	return string(out)
+	return string(out), nil
 }
 
 // StartMongoDB starts a MongoDB container of the given version as a
