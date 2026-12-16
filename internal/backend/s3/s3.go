@@ -42,6 +42,10 @@ const (
 	DefaultMaxAttempts = 10
 	DefaultMinBackoff  = time.Second
 	DefaultMaxBackoff  = 5 * time.Minute
+	// DefaultStallTimeout is how long a connection may stay silent during
+	// a request. TCP notices a dead peer by itself, but not a proxy or
+	// server that keeps the connection open and never answers.
+	DefaultStallTimeout = 2 * time.Minute
 )
 
 // minPartSize is S3's smallest part, except the last.
@@ -77,6 +81,9 @@ type Options struct {
 	MaxAttempts int
 	MinBackoff  time.Duration
 	MaxBackoff  time.Duration
+	// StallTimeout is how long a connection may go without a byte moving
+	// in either direction before its request fails and is tried again.
+	StallTimeout time.Duration
 }
 
 func (o *Options) defaults() {
@@ -100,6 +107,9 @@ func (o *Options) defaults() {
 	}
 	if o.MaxBackoff == 0 {
 		o.MaxBackoff = DefaultMaxBackoff
+	}
+	if o.StallTimeout == 0 {
+		o.StallTimeout = DefaultStallTimeout
 	}
 }
 
@@ -135,6 +145,7 @@ func New(ctx context.Context, o Options) (*Backend, error) {
 		}
 	}
 	load := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithHTTPClient(stallClient(o.StallTimeout)),
 		awsconfig.WithRetryer(func() aws.Retryer {
 			return retry.NewStandard(func(so *retry.StandardOptions) {
 				so.MaxAttempts = o.MaxAttempts
