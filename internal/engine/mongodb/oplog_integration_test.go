@@ -472,3 +472,42 @@ func TestOplogStandalone(t *testing.T) {
 		t.Errorf("LogHealth on a standalone server = %v", err)
 	}
 }
+
+// stopSink tells the capture to stop while it stores its first batch,
+// then finishes storing it unless the context it was given ended.
+type stopSink struct {
+	logSink
+	stop context.CancelFunc
+	once sync.Once
+}
+
+func (s *stopSink) Segment(ctx context.Context, seg engine.Segment) error {
+	s.once.Do(s.stop)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.logSink.Segment(ctx, seg)
+}
+
+// TestOplogStopDuringStore: a capture told to stop while it stores a batch
+// finishes storing it, and returns without an error (PRD 7.14).
+func TestOplogStopDuringStore(t *testing.T) {
+	s := setup(t, dbtest.StartMongoDB(t, dbtest.MongoDBVersions()[0]))
+	e, tg := s.engine(t), s.target("pentym_backup")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sink := &stopSink{stop: cancel}
+	done := make(chan error, 1)
+	go func() { done <- e.Capture(ctx, tg, "", sink) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("capture stopped with %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("capture did not stop")
+	}
+	if len(sink.segments()) == 0 {
+		t.Error("the batch being stored when capture stopped was not stored")
+	}
+}

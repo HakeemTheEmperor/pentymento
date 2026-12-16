@@ -34,7 +34,8 @@ const (
 	// majorityWake is how often capture asks for the majority commit point
 	// while it waits for one.
 	majorityWake = 50 * time.Millisecond
-	// flushTimeout bounds storing the last batch on a stop.
+	// flushTimeout bounds, on a stop, finishing what is being stored and
+	// storing the last batch.
 	flushTimeout = 20 * time.Second
 )
 
@@ -372,19 +373,18 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	defer stopDetection()
 
 	var b batch
-	store := func(ctx context.Context) error {
+	// A stop ends ctx between entries; storing a batch, and recording the
+	// events in it, finishes first.
+	sctx, cancel := engine.WithGrace(ctx, flushTimeout)
+	defer cancel()
+	store := func() error {
 		if b.entries == 0 {
 			return nil
 		}
 		// Record the events in the batch before it is stored: capture
 		// does not read it again.
-		det.flush(ctx)
-		return sink.Segment(ctx, b.segment())
-	}
-	stop := func() error {
-		fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
-		defer cancel()
-		return store(fctx)
+		det.flush(sctx)
+		return sink.Segment(sctx, b.segment())
 	}
 	majority, err := s.majority(ctx)
 	if err != nil {
@@ -393,22 +393,22 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	first := true
 	for {
 		if ctx.Err() != nil {
-			return stop()
+			return store()
 		}
 		if b.due(time.Now()) {
-			if err := store(ctx); err != nil {
+			if err := store(); err != nil {
 				return err
 			}
 		}
 		if !cur.TryNext(ctx) {
 			if ctx.Err() != nil {
-				return stop()
+				return store()
 			}
 			if err := cur.Err(); err != nil {
 				if positionLost(err) {
 					// The oplog rolled past the cursor: store what arrived,
 					// then report the gap.
-					if serr := store(ctx); serr != nil {
+					if serr := store(); serr != nil {
 						return serr
 					}
 					return fmt.Errorf("%w: the oplog rolled over while capture read it: %w", engine.ErrGap, err)
@@ -438,20 +438,20 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 		// Wait until a majority has written the entry.
 		for ts.After(majority) {
 			if b.due(time.Now()) {
-				if err := store(ctx); err != nil {
+				if err := store(); err != nil {
 					return err
 				}
 			}
 			if majority, err = s.majority(ctx); err != nil {
 				if ctx.Err() != nil {
-					return stop()
+					return store()
 				}
 				return err
 			}
 			if ts.After(majority) {
 				select {
 				case <-ctx.Done():
-					return stop()
+					return store()
 				case <-time.After(majorityWake):
 				}
 			}
@@ -459,15 +459,15 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 		if e.Observer != nil {
 			e.Observer.Entry(cur.Current)
 		}
-		det.entry(ctx, cur.Current)
+		det.entry(sctx, cur.Current)
 		if !b.fits(len(cur.Current)) {
-			if err := store(ctx); err != nil {
+			if err := store(); err != nil {
 				return err
 			}
 		}
 		b.add(cur.Current, ts, time.Now())
 		if b.full() {
-			if err := store(ctx); err != nil {
+			if err := store(); err != nil {
 				return err
 			}
 		}
