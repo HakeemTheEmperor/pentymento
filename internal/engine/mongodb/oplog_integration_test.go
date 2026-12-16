@@ -253,6 +253,14 @@ func TestOplogCapture(t *testing.T) {
 			if err != nil || h.Head == "" || h.Window < 0 {
 				t.Fatalf("LogHealth = %+v, %v", h, err)
 			}
+			// A new replica set's oplog is young, not short.
+			waitFor(t, "a long oplog window", time.Minute, func() bool {
+				h, err := e.LogHealth(context.Background(), tg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return h.Window > 24*time.Hour
+			})
 			from := h.Head
 			if gap, err := e.DetectGap(context.Background(), tg, from); gap != nil || err != nil {
 				t.Fatalf("DetectGap = %+v, %v", gap, err)
@@ -404,6 +412,10 @@ func TestOplogRollover(t *testing.T) {
 					t.Fatalf("DetectGap before the rollover = %+v, %v", gap, err)
 				}
 				s.rollPast(t, cp)
+				// Full and minutes old: the window is short, not estimated.
+				if h, err := e.LogHealth(context.Background(), tg); err != nil || h.Window > time.Hour {
+					t.Errorf("LogHealth of a rolled-over oplog = %+v, %v", h, err)
+				}
 				gap, err := e.DetectGap(context.Background(), tg, cp)
 				if err != nil || gap == nil {
 					t.Fatalf("DetectGap after the rollover = %+v, %v", gap, err)

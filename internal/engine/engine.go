@@ -202,7 +202,8 @@ type LogHealth struct {
 	// Oplog reports a MongoDB oplog: Window applies, and the retained
 	// fields do not.
 	Oplog bool
-	// Window is how far back the oplog reaches (MongoDB).
+	// Window is how far back the oplog reaches (MongoDB), or will once it
+	// is full: how long capture can stop before entries are lost.
 	Window time.Duration
 }
 

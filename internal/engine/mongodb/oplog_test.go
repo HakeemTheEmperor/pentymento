@@ -210,3 +210,26 @@ func TestPositionLost(t *testing.T) {
 		}
 	}
 }
+
+// TestOplogWindow: a full oplog's window is the time it holds; one with
+// room left is judged by how fast it fills.
+func TestOplogWindow(t *testing.T) {
+	const gb = 1 << 30
+	for _, tt := range []struct {
+		name        string
+		held        time.Duration
+		size, limit int64
+		want        time.Duration
+	}{
+		{"full", 3 * time.Hour, gb, gb, 3 * time.Hour},
+		{"over its limit, kept by the minimum retention", 3 * time.Hour, 2 * gb, gb, 3 * time.Hour},
+		{"new and idle", 30 * time.Second, 4747, 44 * gb, maxWindowEstimate},
+		{"new and busy", time.Hour, gb / 4, gb, 4 * time.Hour},
+		{"holds longer than the cap", 90 * 24 * time.Hour, gb / 2, gb, 90 * 24 * time.Hour},
+		{"size unknown", time.Hour, 0, gb, time.Hour},
+	} {
+		if got := oplogWindow(tt.held, tt.size, tt.limit); got != tt.want {
+			t.Errorf("%s: oplogWindow = %s, want %s", tt.name, got, tt.want)
+		}
+	}
+}

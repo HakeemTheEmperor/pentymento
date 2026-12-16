@@ -64,7 +64,7 @@ func NewMetrics() *Metrics {
 		}, []string{LabelTarget}),
 		MongoOplogWindow: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "pentym_mongo_oplog_window_seconds",
-			Help: "Seconds of history in the MongoDB oplog, from its oldest to its newest entry.",
+			Help: "Seconds capture can stop before the MongoDB oplog loses entries: the history it holds, or an estimate while it is not full.",
 		}, []string{LabelTarget}),
 		PITRWindow: prometheus.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "pentym_pitr_window_seconds",

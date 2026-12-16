@@ -56,7 +56,7 @@ Every value pentym uses when you set nothing, in one place. Values you can chang
 | Capture lag | Warning 5 min, critical 15 min |
 | Retained WAL, `max_slot_wal_keep_size` set | Warning at 50% of it, critical at 80% |
 | Retained WAL, no limit | Warning 10 GB, critical 50 GB |
-| Oplog window | Warning under 24 h, critical under 6 h, or capture lag over half the window |
+| Oplog window | Warning under 24 h, critical under 6 h, or capture lag over half the window; estimated, up to 30 days, while the oplog is not full |
 | Schedule jitter | Below the smaller of 5 min and 10% of the interval |
 | Missed-run grace window | The smaller of 6 h and half the interval |
 | Dead-man's switch | Overdue after 1.5 × the backup interval, and at least the interval plus 1 h |
