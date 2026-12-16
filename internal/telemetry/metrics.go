@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -124,6 +125,13 @@ func NewMetrics() *Metrics {
 		m.EventsDetected, m.LeaseHeld, m.VerifyLastResult,
 	)
 	return m
+}
+
+// AddRuntime adds the standard metrics of the Go runtime (go_*) and, where
+// the platform has them, of the process (process_*): memory, goroutines and
+// open files, which show a leak in a long-running agent.
+func (m *Metrics) AddRuntime() {
+	m.registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 }
 
 // Registry returns the registry the metrics are declared in.

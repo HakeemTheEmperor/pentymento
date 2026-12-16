@@ -64,6 +64,7 @@ func (a *app) agentCommand() *cobra.Command {
 func (a *app) runAgent(ctx context.Context) error {
 	// Storage requests are timed from the first one (SDD 10.2).
 	metrics := telemetry.NewMetrics()
+	metrics.AddRuntime()
 	a.observe = func(op string, d time.Duration, err error) {
 		metrics.BackendRequestDuration.WithLabelValues(op).Observe(d.Seconds())
 		if err != nil {

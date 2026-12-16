@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -434,5 +435,29 @@ func TestMetricsDocumented(t *testing.T) {
 	}
 	for name := range documented {
 		t.Errorf("docs/reference/metrics.md lists %s, which is not declared", name)
+	}
+}
+
+// TestAddRuntime: the agent's registry also has the metrics the soak test
+// watches for leaks.
+func TestAddRuntime(t *testing.T) {
+	m := NewMetrics()
+	m.AddRuntime()
+	families, err := m.Registry().Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, f := range families {
+		got[f.GetName()] = true
+	}
+	want := []string{"go_goroutines", "go_memstats_heap_inuse_bytes"}
+	if runtime.GOOS == "linux" {
+		want = append(want, "process_resident_memory_bytes", "process_open_fds")
+	}
+	for _, name := range want {
+		if !got[name] {
+			t.Errorf("%s is missing", name)
+		}
 	}
 }
