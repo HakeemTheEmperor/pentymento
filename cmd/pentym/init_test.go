@@ -50,6 +50,9 @@ type cliEnv struct {
 	env     map[string]string
 	// engines, when set, replaces the engines.
 	engines engineFactory
+	// eventLogWait is how long restore --before-event waits for its log;
+	// zero, not to wait.
+	eventLogWait time.Duration
 }
 
 // newCLIEnv writes a config whose repository.key is key (none if empty).

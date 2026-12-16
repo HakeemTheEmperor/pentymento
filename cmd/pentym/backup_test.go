@@ -148,6 +148,7 @@ func (c *cliEnv) runFake(args ...string) result {
 	a := newApp(strings.NewReader(""), &stdout, &stderr, func(k string) string { return c.env[k] })
 	a.engineFor = fakeEngines
 	a.startersFor = func(*config.Config, string) ops.Starter { return noStarter{} }
+	a.eventLogWait = c.eventLogWait
 	code := a.execute(context.Background(), append([]string{"--config", c.config}, args...))
 	return result{code, stdout.String(), stderr.String()}
 }

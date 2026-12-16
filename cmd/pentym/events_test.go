@@ -154,4 +154,10 @@ func TestRestoreBeforeEvent(t *testing.T) {
 	if !strings.Contains(r.stderr, "1764424980:3") {
 		t.Errorf("the event's position is not the restore point:\n%s", r.stderr)
 	}
+	// It waits for the log holding the event, says so, then refuses.
+	c.eventLogWait = time.Millisecond
+	r = c.runFake("restore", "prod-mg", "--before-event", "1")
+	if r.code != msg.ExitUnrecoverable || !strings.Contains(r.stderr, "waiting up to 1ms for the agent to store the log up to the event") {
+		t.Errorf("no wait for the log: exit %d\n%s", r.code, r.stderr)
+	}
 }
