@@ -85,6 +85,13 @@ type BucketInspector interface {
 	BucketSettings(ctx context.Context) (BucketSettings, error)
 }
 
+// TempCleaner is a backend whose interrupted writes can leave temporary
+// files behind. CleanTemp removes those older than olderThan and returns
+// how many it removed.
+type TempCleaner interface {
+	CleanTemp(ctx context.Context, olderThan time.Duration) (int, error)
+}
+
 // Errors shared by every backend; match them with errors.Is.
 var (
 	ErrNotFound     = errors.New("object not found")

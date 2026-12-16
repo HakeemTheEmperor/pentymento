@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/HakeemTheEmperor/pentymento/internal/backend"
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/lock"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
@@ -279,7 +280,10 @@ type Result struct {
 	GCDone *repo.GCStats
 	// StaleLocks is how many stale or released lock records were removed.
 	StaleLocks int
-	RunID      string
+	// TempFiles is how many temporary files of interrupted writes were
+	// removed.
+	TempFiles int
+	RunID     string
 }
 
 // Run carries out a plan: phase 1 deletes snapshot records, old log
@@ -316,7 +320,17 @@ func (p *Prune) Run(ctx context.Context, pl *Plan) (res *Result, err error) {
 	err = withExclusive(ctx, m, func() error {
 		var err error
 		res.GCDone, err = r.GarbageCollect(ctx, repo.GCOptions{Margin: pl.Margin, Now: p.now().UTC()})
-		return err
+		if err != nil {
+			return err
+		}
+		// A write in progress may be capture's, which takes no lock: the
+		// margin leaves it alone.
+		if tc, ok := r.Backend().(backend.TempCleaner); ok {
+			if res.TempFiles, err = tc.CleanTemp(ctx, pl.Margin); err != nil {
+				return fmt.Errorf("remove temporary files: %w", err)
+			}
+		}
+		return nil
 	})
 	return res, gcError(err)
 }
@@ -392,6 +406,9 @@ func (res *Result) Summary() string {
 		parts = append(parts, fmt.Sprintf("deleted %d %s (%s)", g.Deleted, plural(g.Deleted, "pack", "packs"), Bytes(g.DeletedBytes)))
 	} else {
 		parts = append(parts, "garbage collection did not run")
+	}
+	if res.TempFiles > 0 {
+		parts = append(parts, fmt.Sprintf("removed %d temporary %s of interrupted writes", res.TempFiles, plural(res.TempFiles, "file", "files")))
 	}
 	return strings.Join(parts, "; ")
 }

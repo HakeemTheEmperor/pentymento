@@ -23,6 +23,9 @@ func Observe(be Backend, obs Observer) Backend {
 	if bi, ok := be.(BucketInspector); ok {
 		return &observedInspector{observed: o, bi: bi}
 	}
+	if tc, ok := be.(TempCleaner); ok {
+		return &observedCleaner{observed: o, tc: tc}
+	}
 	return o
 }
 
@@ -83,4 +86,14 @@ type observedInspector struct {
 
 func (o *observedInspector) BucketSettings(ctx context.Context) (BucketSettings, error) {
 	return o.bi.BucketSettings(ctx)
+}
+
+// observedCleaner keeps a local backend's clean-up reachable.
+type observedCleaner struct {
+	*observed
+	tc TempCleaner
+}
+
+func (o *observedCleaner) CleanTemp(ctx context.Context, olderThan time.Duration) (int, error) {
+	return o.tc.CleanTemp(ctx, olderThan)
 }

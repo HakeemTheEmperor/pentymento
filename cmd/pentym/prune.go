@@ -67,6 +67,7 @@ type pruneReport struct {
 	Garbage    *repo.GCStats `json:"garbage_estimate,omitempty"`
 	Collected  *repo.GCStats `json:"garbage_collected,omitempty"`
 	StaleLocks int           `json:"stale_locks_removed,omitempty"`
+	TempFiles  int           `json:"temporary_files_removed,omitempty"`
 	RunID      string        `json:"run_id,omitempty"`
 }
 
@@ -167,7 +168,7 @@ func (a *app) runPrune(ctx context.Context, f *pruneFlags) error {
 		}
 	}
 	res, err := p.Run(ctx, pl)
-	rep.Collected, rep.StaleLocks, rep.RunID = res.GCDone, res.StaleLocks, res.RunID
+	rep.Collected, rep.StaleLocks, rep.TempFiles, rep.RunID = res.GCDone, res.StaleLocks, res.TempFiles, res.RunID
 	if a.opts.json {
 		if werr := a.printer.WriteJSON(rep); werr != nil {
 			return werr

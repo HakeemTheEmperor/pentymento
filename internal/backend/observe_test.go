@@ -13,6 +13,7 @@ import (
 
 	"github.com/HakeemTheEmperor/pentymento/internal/backend"
 	"github.com/HakeemTheEmperor/pentymento/internal/backend/backendtest"
+	"github.com/HakeemTheEmperor/pentymento/internal/backend/local"
 )
 
 // TestObserve: the wrapper keeps the backend's behaviour (the
@@ -52,5 +53,22 @@ func TestObserve(t *testing.T) {
 	}
 	if failed["put"] != 0 || failed["get"] != 0 || failed["list"] != 1 {
 		t.Errorf("failures = %v", failed)
+	}
+}
+
+// TestObserveOptional: what only some backends can do stays reachable
+// through the wrapper, and is not claimed for the others.
+func TestObserveOptional(t *testing.T) {
+	be, err := local.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	obs := func(string, time.Duration, error) {}
+	if _, ok := backend.Observe(be, obs).(backend.TempCleaner); !ok {
+		t.Error("the wrapped local backend cannot clean up temporary files")
+	}
+	mem := backend.Observe(backendtest.NewMemory(), obs)
+	if _, ok := mem.(backend.TempCleaner); ok {
+		t.Error("the wrapped memory backend claims to clean up temporary files")
 	}
 }
