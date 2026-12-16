@@ -258,3 +258,51 @@ func waitActive(t *testing.T, s *server, e *Engine, slot string) {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
+
+// stopSink tells the capture to stop while it stores its first segment,
+// then finishes storing it unless the context it was given ended.
+type stopSink struct {
+	captureSink
+	stop context.CancelFunc
+	once sync.Once
+}
+
+func (s *stopSink) Segment(ctx context.Context, seg engine.Segment) error {
+	s.once.Do(s.stop)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return s.captureSink.Segment(ctx, seg)
+}
+
+// TestStopDuringStore: a capture told to stop while it stores WAL finishes
+// storing it, and returns without an error (PRD 7.14).
+func TestStopDuringStore(t *testing.T) {
+	s := startServer(t, dbtest.PostgresVersions()[0])
+	e := s.engine(t)
+	hba := s.exec(t, e, "SELECT current_setting('hba_file')")[0][0]
+	s.pg.Exec(t, "sh", "-c", "echo 'host replication all all scram-sha-256' >> "+hba)
+	s.exec(t, e, "SELECT pg_reload_conf()")
+	s.env["REPL_PW"] = "repl-pw-" + randomHex(8)
+	s.exec(t, e, "CREATE ROLE pentym_repl LOGIN REPLICATION PASSWORD '"+s.env["REPL_PW"]+"'")
+	tg := s.target("nobody", "NONE", "pentym_test")
+	tg.Config.Credentials.Backup.User = ""
+	ref, _ := secrets.ParseRef("env:REPL_PW")
+	tg.Config.Credentials.Replication.User, tg.Config.Credentials.Replication.Password = "pentym_repl", ref
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sink := &stopSink{stop: cancel}
+	done := make(chan error, 1)
+	go func() { done <- e.Capture(ctx, tg, "", sink) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("capture stopped with %v", err)
+		}
+	case <-time.After(time.Minute):
+		t.Fatal("capture did not stop")
+	}
+	if sink.checkpoint() == "" {
+		t.Error("the WAL being stored when capture stopped was not stored")
+	}
+}

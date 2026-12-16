@@ -30,7 +30,8 @@ const (
 	// receiveWake bounds a wait for the server, so a stop is noticed
 	// quickly without closing the connection.
 	receiveWake = 500 * time.Millisecond
-	// flushTimeout bounds storing the last partial segment on a stop.
+	// flushTimeout bounds, on a stop, finishing what is being stored and
+	// storing the last partial segment.
 	flushTimeout = 20 * time.Second
 )
 
@@ -222,18 +223,22 @@ func (e *Engine) Capture(ctx context.Context, t engine.Target, from engine.Posit
 	if det != nil {
 		defer det.stop()
 	}
+	// A stop ends ctx between messages; storing WAL, and recording the
+	// events in it, finishes first.
+	sctx, cancel := engine.WithGrace(ctx, flushTimeout)
+	defer cancel()
 	for {
-		next, err := e.stream(ctx, repl, name, segSize, pos, sink, det.detector())
+		next, err := e.stream(ctx, sctx, repl, name, segSize, pos, sink, det.detector())
 		if err != nil || next == nil {
 			return err
 		}
 		// The server finished the timeline: keep the new timeline's
 		// history, then follow it.
-		hist, err := pglogrepl.TimelineHistory(ctx, repl, int32(next.tl)) // #nosec G115 -- a timeline ID
+		hist, err := pglogrepl.TimelineHistory(sctx, repl, int32(next.tl)) // #nosec G115 -- a timeline ID
 		if err != nil {
 			return fmt.Errorf("read the history of timeline %d: %w", next.tl, err)
 		}
-		if err := sink.Segment(ctx, engine.Segment{
+		if err := sink.Segment(sctx, engine.Segment{
 			Kind: "history", Name: hist.FileName, Timeline: strconv.FormatUint(uint64(next.tl), 10), Data: hist.Content,
 		}); err != nil {
 			return err
@@ -257,56 +262,54 @@ func detectFrom(from engine.Position, start, current pglogrepl.LSN) uint64 {
 }
 
 // stream streams one timeline from pos. It returns the next timeline's
-// start when the server finishes this one, or nil when ctx ends.
-func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, segSize uint64, pos walPos, sink engine.LogSink, det *detector) (*walPos, error) {
+// start when the server finishes this one, or nil when ctx ends. sctx
+// outlives ctx, to finish storing what has arrived.
+func (e *Engine) stream(ctx, sctx context.Context, repl *pgconn.PgConn, slot string, segSize uint64, pos walPos, sink engine.LogSink, det *detector) (*walPos, error) {
 	asm := newWALAssembler(pos.tl, segSize, pos.lsn)
 	stored := pos.lsn // what is safe in the repository
-	if err := pglogrepl.StartReplication(ctx, repl, slot, asm.start(), pglogrepl.StartReplicationOptions{
+	if err := pglogrepl.StartReplication(sctx, repl, slot, asm.start(), pglogrepl.StartReplicationOptions{
 		Timeline: int32(pos.tl), Mode: pglogrepl.PhysicalReplication, // #nosec G115 -- a timeline ID
 	}); err != nil {
 		return nil, fmt.Errorf("start replication from %s: %w", asm.start(), err)
 	}
 	tl := strconv.FormatUint(uint64(pos.tl), 10)
-	store := func(ctx context.Context, s walSegment) error {
+	store := func(s walSegment) error {
 		kind := "wal-partial"
 		if s.complete {
 			kind = "wal"
 		}
-		return sink.Segment(ctx, engine.Segment{
+		return sink.Segment(sctx, engine.Segment{
 			Kind: kind, Name: s.name, Timeline: tl,
 			First: engine.Position(s.start.String()), Last: engine.Position(s.end.String()),
 			Checkpoint: walPos{tl: pos.tl, lsn: s.end}.position(), Data: s.data,
 		})
 	}
-	status := func(ctx context.Context) error {
-		return pglogrepl.SendStandbyStatusUpdate(ctx, repl, pglogrepl.StandbyStatusUpdate{
+	status := func() error {
+		return pglogrepl.SendStandbyStatusUpdate(sctx, repl, pglogrepl.StandbyStatusUpdate{
 			WALWritePosition: asm.received(), WALFlushPosition: stored, WALApplyPosition: stored, ClientTime: time.Now(),
 		})
 	}
 	// flush stores the segment in progress beyond what is stored, then
 	// reports it.
-	flush := func(ctx context.Context) error {
+	flush := func() error {
 		if p, ok := asm.partial(); ok && p.end > stored {
-			if err := store(ctx, p); err != nil {
+			if err := store(p); err != nil {
 				return err
 			}
 			stored = p.end
 		}
-		return status(ctx)
+		return status()
 	}
 	nextPartial := time.Now().Add(PartialInterval)
 	nextStatus := time.Now()
 	for {
 		if ctx.Err() != nil {
-			fctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
-			err := flush(fctx)
-			cancel()
-			return nil, err
+			return nil, flush()
 		}
 		now := time.Now()
 		if !now.Before(nextPartial) {
 			if p, ok := asm.partial(); ok && p.end > stored {
-				if err := store(ctx, p); err != nil {
+				if err := store(p); err != nil {
 					return nil, err
 				}
 				stored = p.end
@@ -315,7 +318,7 @@ func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, s
 			nextPartial = now.Add(PartialInterval)
 		}
 		if !now.Before(nextStatus) {
-			if err := status(ctx); err != nil {
+			if err := status(); err != nil {
 				return nil, fmt.Errorf("report the stored position: %w", err)
 			}
 			nextStatus = now.Add(StatusInterval)
@@ -360,14 +363,14 @@ func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, s
 					e.Observer.WAL(pos.tl, xld.WALStart, xld.WALData)
 				}
 				if det != nil {
-					det.feed(ctx, uint64(xld.WALStart), xld.WALData)
+					det.feed(sctx, uint64(xld.WALStart), xld.WALData)
 				}
 				done, err := asm.add(xld.WALStart, xld.WALData)
 				if err != nil {
 					return nil, err
 				}
 				for _, s := range done {
-					if err := store(ctx, s); err != nil {
+					if err := store(s); err != nil {
 						return nil, err
 					}
 					stored = s.end
@@ -377,10 +380,10 @@ func (e *Engine) stream(ctx context.Context, repl *pgconn.PgConn, slot string, s
 		case *pgproto3.CopyDone:
 			// The timeline ended: store what remains of it, then ask where
 			// the next one starts.
-			if err := flush(ctx); err != nil {
+			if err := flush(); err != nil {
 				return nil, err
 			}
-			cdr, err := pglogrepl.SendStandbyCopyDone(ctx, repl)
+			cdr, err := pglogrepl.SendStandbyCopyDone(sctx, repl)
 			if err != nil {
 				return nil, fmt.Errorf("end the timeline: %w", err)
 			}
