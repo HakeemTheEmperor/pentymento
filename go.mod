@@ -2,7 +2,7 @@ module github.com/HakeemTheEmperor/pentymento
 
 go 1.26.0
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	filippo.io/age v1.3.2
