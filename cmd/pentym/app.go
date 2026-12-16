@@ -58,6 +58,9 @@ type app struct {
 	// startersFor, set by tests, replaces the instance providers that
 	// start side instances.
 	startersFor func(cfg *config.Config, work string) ops.Starter
+	// eventLogWait is how long restore --before-event waits for the log
+	// holding the event; tests shorten it.
+	eventLogWait time.Duration
 	// clock, set by tests, replaces the clock status judges ages with.
 	clock func() time.Time
 	// observe, when set, is told about every storage request, for the
@@ -72,7 +75,7 @@ func newApp(stdin io.Reader, stdout, stderr io.Writer, getenv func(string) strin
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	return &app{stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv}
+	return &app{stdin: stdin, stdout: stdout, stderr: stderr, getenv: getenv, eventLogWait: ops.EventLogWait}
 }
 
 func (a *app) settings() cliout.Settings {

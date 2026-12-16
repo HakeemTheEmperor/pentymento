@@ -155,7 +155,8 @@ type LiveCapture struct {
 	// back and max_slot_wal_keep_size (0: no limit).
 	RetainedBytes int64 `json:"slot_retained_bytes,omitempty"`
 	RetainedLimit int64 `json:"slot_retained_limit_bytes,omitempty"`
-	// OplogWindowSeconds is how far back the MongoDB oplog reaches.
+	// OplogWindowSeconds is how far back the MongoDB oplog reaches, or
+	// will once it is full.
 	OplogWindowSeconds float64   `json:"oplog_window_seconds,omitempty"`
 	Checked            time.Time `json:"checked"`
 }

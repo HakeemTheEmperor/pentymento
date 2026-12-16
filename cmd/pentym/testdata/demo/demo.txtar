@@ -1,0 +1,62 @@
+# The v1 demo (PRD 11.2), as a user runs it, with the pentym binary.
+# TestDemo (demo_integration_test.go) starts Postgres with pgbench's tables
+# in the database app, a MongoDB replica set, a Slack webhook that keeps
+# what it is sent, and writes config.yaml for the targets demo-pg and
+# demo-mg. docs/demo/demo.tape records the same steps for the README.
+
+# An encrypted repository: two passphrase slots and an agent slot.
+exec pentym init --key env:DEMO_KEY1 --key env:DEMO_KEY2 --agent-key env:DEMO_AGENT_KEY
+
+# Something to lose on MongoDB, then a first snapshot of each database.
+mongo 'db.getSiblingDB("shop").orders.insertMany(Array.from({length: 1000}, (_, i) => ({_id: i, note: "order " + i}))).insertedIds.length'
+exec pentym backup demo-pg
+exec pentym backup demo-mg
+
+# The agent captures both databases while they are under load. load start
+# returns once both take writes.
+exec pentym agent &agent&
+ready demo-pg demo-mg
+load start
+
+# Act 1: DROP TABLE pgbench_accounts, then a write to another table.
+pg app 'DROP TABLE pgbench_accounts'
+pg app 'INSERT INTO pgbench_history (tid, bid, aid, delta, mtime, filler) VALUES (1, 1, 1, 0, now(), ''after the drop'')'
+
+# The alert arrives in Slack with the command that undoes it.
+slack 'pentym restore demo-pg --before-event 1'
+stdout 'DROP TABLE'
+stdout 'pgbench_accounts'
+
+# Restoring reads backups, so it needs a full key slot, not the agent's.
+env PENTYM_REPOSITORY__KEY=env:DEMO_KEY1
+exec pentym restore demo-pg --before-event 1
+
+# Every row is back under a safe name, and the later write is untouched.
+pgcount app 'pgbench_accounts_recovered_%'
+stdout '^200000$'
+pg app 'SELECT count(*) FROM pgbench_history WHERE filler = ''after the drop'''
+stdout '^1$'
+
+# Act 2: db.orders.drop(), then a write to another collection.
+mongo 'db.getSiblingDB("shop").orders.drop()'
+mongo 'db.getSiblingDB("shop").audit.insertOne({what: "after the drop"}).acknowledged'
+
+# Same flow, same commands.
+slack 'pentym restore demo-mg --before-event 1'
+stdout 'shop.orders'
+exec pentym restore demo-mg --before-event 1
+mongo 'const s = db.getSiblingDB("shop"); s.getCollectionNames().filter(n => n.startsWith("orders_recovered_")).map(n => s.getCollection(n).countDocuments()).join(",")'
+stdout '^1000$'
+mongo 'db.getSiblingDB("shop").audit.countDocuments({what: "after the drop"})'
+stdout '^1$'
+
+# status shows the recovery windows, and verify passes.
+load stop
+exec pentym status
+stdout 'demo-pg'
+stdout 'demo-mg'
+exec pentym verify demo-pg --level standard
+exec pentym verify demo-mg --level standard
+
+kill -INT agent
+wait agent

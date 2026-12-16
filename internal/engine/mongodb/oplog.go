@@ -53,6 +53,10 @@ func positionLost(err error) bool {
 // deletes old entries under the read.
 const oplogEndTries = 5
 
+// maxWindowEstimate caps the window estimated for an oplog that is not
+// full: a young one fills too slowly to say more than that it is long.
+const maxWindowEstimate = 30 * 24 * time.Hour
+
 // OplogObserver receives oplog entries as they arrive, before they are
 // stored: the event detector (SDD 6.3) plugs in here. The entry is only
 // valid during the call.
@@ -207,8 +211,8 @@ func (e *Engine) DetectGap(ctx context.Context, t engine.Target, checkpoint engi
 }
 
 // LogHealth reports the newest oplog entry capture may store (the
-// majority commit point) and how far back the oplog reaches, for
-// monitoring the oplog window (PRD 7.3).
+// majority commit point) and how far back the oplog reaches, or will once
+// it is full, for monitoring the oplog window (PRD 7.3).
 func (e *Engine) LogHealth(ctx context.Context, t engine.Target) (*engine.LogHealth, error) {
 	s, err := e.captureSession(ctx, t)
 	if err != nil {
@@ -228,7 +232,51 @@ func (e *Engine) LogHealth(ctx context.Context, t engine.Target) (*engine.LogHea
 	if err != nil {
 		return nil, err
 	}
-	return &engine.LogHealth{Oplog: true, Head: Position(head), Window: time.Duration(int64(newest.T)-int64(oldest.T)) * time.Second}, nil
+	size, limit, err := oplogSize(ctx, oplog)
+	if err != nil {
+		return nil, err
+	}
+	held := time.Duration(int64(newest.T)-int64(oldest.T)) * time.Second
+	return &engine.LogHealth{Oplog: true, Head: Position(head), Window: oplogWindow(held, size, limit)}, nil
+}
+
+// oplogSize returns the bytes of entries in the oplog, and how many it may
+// hold before the server removes the oldest.
+func oplogSize(ctx context.Context, oplog *mongo.Collection) (size, limit int64, err error) {
+	cur, err := oplog.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$collStats", Value: bson.D{{Key: "storageStats", Value: bson.D{}}}}},
+		{{Key: "$project", Value: bson.D{{Key: "size", Value: "$storageStats.size"}, {Key: "max", Value: "$storageStats.maxSize"}}}},
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("read the oplog's size: %w", err)
+	}
+	var out []struct {
+		Size int64 `bson:"size"`
+		Max  int64 `bson:"max"`
+	}
+	if err := cur.All(ctx, &out); err != nil {
+		return 0, 0, fmt.Errorf("read the oplog's size: %w", err)
+	}
+	if len(out) != 1 {
+		return 0, 0, fmt.Errorf("read the oplog's size: the server returned %d results", len(out))
+	}
+	return out[0].Size, out[0].Max, nil
+}
+
+// oplogWindow is how long capture can stop before the oplog loses entries.
+// A full oplog, of size bytes of at most limit, loses what is older than
+// the time it holds. One that still has room, as on a new replica set or
+// after it was enlarged, has lost nothing: its window is estimated from how
+// fast it has filled, up to maxWindowEstimate.
+func oplogWindow(held time.Duration, size, limit int64) time.Duration {
+	if size <= 0 || size >= limit {
+		return held
+	}
+	est := held.Seconds() * float64(limit) / float64(size)
+	if est >= maxWindowEstimate.Seconds() {
+		return max(held, maxWindowEstimate)
+	}
+	return time.Duration(est * float64(time.Second))
 }
 
 // batch is oplog entries waiting to be stored.

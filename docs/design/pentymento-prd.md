@@ -716,7 +716,7 @@ MongoDB gets the equivalent set.
 
 - **Comparisons:** first against the baseline (`pg_dump` / `mongodump` plus gzip plus upload on cron); then pgBackRest, WAL-G and Percona Backup for MongoDB as reference points, configured per their docs, configs published, corrections invited.
 - **Datasets:** pgbench at scales reaching about 10, 50 and 100 GB with seeded daily churn (2–5% of rows); a seeded MongoDB document generator with YCSB-style mixes.
-- **Method:** fixed, documented hardware (named instance type, local NVMe, S3 in the same region); at least three runs, median with min and max; cold and warm where relevant; scripts, configs and raw CSV/JSON in `bench/`; `make bench` reproduces; limitations stated.
+- **Method:** fixed, documented hardware (named instance type, local NVMe, S3 in the same region); at least three runs, median with min and max (v1 publishes one run of each; see decision 22); cold and warm where relevant; scripts, configs and raw CSV/JSON in `bench/`; `make bench` reproduces; limitations stated.
 - **Microbenchmarks** (chunker, BLAKE3, zstd, encryption, pack encoding) in CI compared with `benchstat`; regressions beyond about 10% flag the PR. **Macro benchmarks** weekly and before releases, with history kept.
 - **README "By the numbers"** shows the five headline metrics. No number is published before it is measured.
 
@@ -792,7 +792,7 @@ v1 is delivered in seven milestones and is done only when every item of the chec
 
 **Benchmarks**
 
-- [ ] Five headline metrics measured on documented hardware (at least three runs each), published with raw data
+- [ ] Five headline metrics measured on documented hardware (one run each for v1, decision 22), published with raw data
 - [ ] Baseline comparison done; reference comparisons published with their configs
 - [ ] `make bench` reproduces the numbers
 
@@ -820,7 +820,7 @@ MySQL, SQLite, GCS and Azure, sharded MongoDB, Postgres logical-decoding DML det
 | Release | Adds |
 | --- | --- |
 | v1.x | Postgres logical-decoding DML detection; optional DDL event trigger |
-| After v1 (not yet scheduled) | Pack compaction; `archive_command` mode; GCS, Azure, SFTP, rclone; `pentym copy`; more notification channels; native Vault and cloud KMS |
+| After v1 (not yet scheduled) | Benchmarks at three runs per measurement (decision 22); pack compaction; `archive_command` mode; GCS, Azure, SFTP, rclone; `pentym copy`; more notification channels; native Vault and cloud KMS |
 | v2 | MySQL; optional `pentym server` control plane; OpenTelemetry tracing once the server exists |
 | v3 | SQLite; access roles, SSO, UI, restore approvals |
 | Later idea | Event detection and single-table extraction on managed databases through a logical-replication slot |
@@ -868,6 +868,7 @@ MySQL, SQLite, GCS and Azure, sharded MongoDB, Postgres logical-decoding DML det
 | 19 | Testing | Failure-focused, eight layers, three CI pipelines |
 | 20 | Benchmarks | Five headline metrics, baseline first, reproducible |
 | 21 | Definition of done | Section 11.2 |
+| 22 | Benchmark runs for v1 | One run of each measurement, on two machines of the same type, with how it was put together and its limitations published beside it; three runs per measurement after v1, when the benchmark budget allows |
 
 ### 11.7 Open items
 

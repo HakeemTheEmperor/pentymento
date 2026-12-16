@@ -302,7 +302,7 @@ Memory stays constant: the stream is processed chunk by chunk and nothing is wri
 2. Open a tailable cursor on `local.oplog.rs` from the last captured timestamp. If that timestamp is older than the oldest oplog entry, record a **gap**, alert, and force a new base backup.
 3. Feed entries to the event detector.
 4. Flush a batch every 10 s, 16 MB or 10,000 entries, whichever comes first; update the checkpoint after each confirmed upload.
-5. Monitor the oplog window against the thresholds.
+5. Monitor the oplog window against the thresholds: the time the oplog holds, or, while it is not full, an estimate from how fast it has filled.
 
 **`catch-up`** runs the same steps once, without the scheduler: it acquires the lease (only if expired), drains what the slot or oplog still retains, records a checkpoint, reports any gap, and exits.
 
@@ -328,7 +328,7 @@ Memory stays constant: the stream is processed chunk by chunk and nothing is wri
 
 A restore never needs the agent: it reads only the repository, rebuilds a side instance, and by default extracts just the affected tables or collections.
 
-1. **Resolve the target point** from `--at`, `--xid` (Postgres), LSN or `--before-event` (stops just before that transaction or oplog entry).
+1. **Resolve the target point** from `--at`, `--xid` (Postgres), LSN or `--before-event` (stops just before that transaction or oplog entry). An event is alerted before the log holding it is stored, so `--before-event` waits up to 30 s for that log.
 2. **Select** the anchor snapshot taken before the point and the log segments from its start to the point; report a gap if any are missing.
 3. **Unlock** the private key from a full key slot; unwrap data keys.
 4. **Start a side instance** through an instance provider (matching major version) and materialize the snapshot into it with parallel range reads.

@@ -247,12 +247,23 @@ func TestOplogCapture(t *testing.T) {
 	for _, version := range dbtest.MongoDBVersions() {
 		t.Run(version, func(t *testing.T) {
 			t.Parallel()
-			s := setup(t, dbtest.StartMongoDB(t, version))
+			// The smallest oplog a server makes by default, whatever the
+			// size of this machine's disk.
+			s := setup(t, dbtest.StartMongoDBSmallOplog(t, version, 990))
 			e, tg := s.engine(t), s.target("pentym_backup")
 			h, err := e.LogHealth(context.Background(), tg)
 			if err != nil || h.Head == "" || h.Window < 0 {
 				t.Fatalf("LogHealth = %+v, %v", h, err)
 			}
+			// A new replica set's oplog is young, not short: it holds
+			// seconds, and setup filled little of it.
+			waitFor(t, "a long oplog window", time.Minute, func() bool {
+				h, err := e.LogHealth(context.Background(), tg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return h.Window > 30*time.Minute
+			})
 			from := h.Head
 			if gap, err := e.DetectGap(context.Background(), tg, from); gap != nil || err != nil {
 				t.Fatalf("DetectGap = %+v, %v", gap, err)
@@ -404,6 +415,10 @@ func TestOplogRollover(t *testing.T) {
 					t.Fatalf("DetectGap before the rollover = %+v, %v", gap, err)
 				}
 				s.rollPast(t, cp)
+				// Full and minutes old: the window is short, not estimated.
+				if h, err := e.LogHealth(context.Background(), tg); err != nil || h.Window > time.Hour {
+					t.Errorf("LogHealth of a rolled-over oplog = %+v, %v", h, err)
+				}
 				gap, err := e.DetectGap(context.Background(), tg, cp)
 				if err != nil || gap == nil {
 					t.Fatalf("DetectGap after the rollover = %+v, %v", gap, err)

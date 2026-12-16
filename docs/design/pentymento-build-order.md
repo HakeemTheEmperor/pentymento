@@ -600,7 +600,7 @@ M6 makes Pentymento safe to leave running and ready to ship: verification, sched
 - **Read:** PRD 10.3.
 - **Build:**
   - `bench/` with dataset generators (pgbench scales for about 10, 50 and 100 GB with seeded churn; a seeded MongoDB generator), baseline scripts (`pg_dump`/`mongodump` plus gzip plus upload), reference-tool configs, and `make bench`.
-  - The five headline metrics, at least three runs each on documented hardware, with raw CSV/JSON committed; README "By the numbers" filled only with measured values.
+  - The five headline metrics, at least three runs each on documented hardware (one run each for v1: PRD decision 22), with raw CSV/JSON committed; README "By the numbers" filled only with measured values.
   - Microbenchmarks compared with `benchstat` in CI.
 - **Done when:** `make bench` reproduces the published numbers and no unmeasured number appears anywhere.
 

@@ -19,7 +19,7 @@ PG_MAJOR=17
 MONGO_SERIES=8.0
 WALG_VERSION=v3.0.10
 # The toolchain go.mod names, to build pentym and the harness.
-GO_VERSION=1.26.11
+GO_VERSION=1.26.12
 DATA=/mnt/nvme
 
 if [ "$(id -u)" -ne 0 ]; then

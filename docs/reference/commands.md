@@ -324,6 +324,8 @@ For MongoDB, pentym picks the newest snapshot taken before the point whose store
 
 **Before an event.** `--before-event` restores to just before an event, and says which before it starts. Without `--table` or `--collection` it loads what the event affected: the table of a `DROP TABLE` or `TRUNCATE`, or the collection of a `drop`, `renameCollection` or `bulk delete`. Name objects yourself for a dropped database, or restore the whole cluster with `--mode=rewind`; likewise for a table pentym could not name, or a Postgres table in a database other than the target's `database`, which is the one tables are loaded into.
 
+The agent alerts as soon as it sees an event, and stores the log holding it up to about 10 seconds later. If that log is not stored yet, `--before-event` says so and waits up to 30 seconds for it, then restores, or refuses the point as above.
+
 ```
 $ pentym restore prod-pg --before-event 3
 ✓ prod-pg: restoring to just before event #3, DROP TABLE public.orders in app at 14:03:12 WAT
@@ -464,7 +466,7 @@ While the agent holds a MongoDB target's lease, it tails the replica set's oplog
 | Capture lag | 5 min | 15 min |
 | Oplog window | under 24 h | under 6 h, or capture lag over half the window |
 
-The window is how long an agent can be stopped before capture loses entries. Enlarge the oplog with `replSetResizeOplog` if it holds less than a day.
+The window is how long an agent can be stopped before capture loses entries. For a full oplog it is the time between its oldest and newest entries. While the oplog still has room, as on a new replica set, pentym estimates it from how fast the oplog has filled so far, up to 30 days. Enlarge the oplog with `replSetResizeOplog` if it holds less than a day.
 
 **Event detection.** As entries arrive, the agent finds destructive operations in them, also inside `applyOps` (transactions and batched deletes), records each in the repository with its oplog timestamp and wall time before the batch holding it is stored, logs a warning, and counts it in `pentym_events_detected_total`:
 

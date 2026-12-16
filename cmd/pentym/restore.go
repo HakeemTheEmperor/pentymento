@@ -250,6 +250,16 @@ func (a *app) runRestore(cmd *cobra.Command, name string, f restoreFlags) error 
 	if ev != nil && !a.opts.json {
 		a.printer.Message(msg.Message{Level: msg.LevelOK, Target: name, Fact: "restoring to " + as})
 	}
+	if ev != nil {
+		if err := ops.AwaitLog(ctx, r, ev.Target, t.Engine, p.Before, a.eventLogWait, func() {
+			if !a.opts.json {
+				a.printer.Message(msg.Message{Level: msg.LevelOK, Target: name,
+					Fact: "waiting up to " + a.eventLogWait.String() + " for the agent to store the log up to the event"})
+			}
+		}); err != nil {
+			return err
+		}
+	}
 	work, err := cfg.WorkDirPath()
 	if err != nil {
 		return err
