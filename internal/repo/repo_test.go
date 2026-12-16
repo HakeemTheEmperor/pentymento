@@ -195,6 +195,22 @@ func TestParseConfigRejects(t *testing.T) {
 	}
 }
 
+// FuzzParseConfig: any config object is read or refused, and one that is
+// read is one this pentym supports.
+func FuzzParseConfig(f *testing.F) {
+	good, err := json.Marshal(NewConfig(false, true, time.Now()))
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(good)
+	f.Fuzz(func(t *testing.T, b []byte) {
+		c, err := ParseConfig(b)
+		if err == nil && (c.Version < 1 || c.Version > FormatVersion || len(c.ID) != 32) {
+			t.Errorf("ParseConfig accepted %+v", c)
+		}
+	})
+}
+
 func TestSlotsAddRemove(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

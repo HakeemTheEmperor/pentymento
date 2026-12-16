@@ -189,3 +189,16 @@ func TestReadArchiveMalformed(t *testing.T) {
 		t.Errorf("a missing final terminator: %v", err)
 	}
 }
+
+// FuzzReadArchive: any bytes are read or refused, and a summary's oplog
+// bounds exist only when it has entries.
+func FuzzReadArchive(f *testing.F) {
+	f.Add(sampleArchive())
+	f.Add(newArchive().bytes())
+	f.Fuzz(func(t *testing.T, b []byte) {
+		sum, err := ReadArchive(bytes.NewReader(b))
+		if err == nil && sum.OplogEntries == 0 && (!sum.OplogFirst.IsZero() || !sum.OplogLast.IsZero()) {
+			t.Errorf("oplog bounds without entries: %+v", sum)
+		}
+	})
+}
