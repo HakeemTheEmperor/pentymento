@@ -74,7 +74,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go test -run '^(TestLargeSnapshot|TestBackupConstantMemory)$' -v -timeout 50m ./internal/repo/ ./internal/ops/
+      # -count=1: setup-go restores the build cache, and with unchanged code
+      # go test would only replay the last result.
+      - run: go test -run '^(TestLargeSnapshot|TestBackupConstantMemory)$' -count=1 -v -timeout 50m ./internal/repo/ ./internal/ops/
 
   repository-model:
     # Many more random sequences of writes, pins, crashes and restarts than
@@ -90,7 +92,7 @@ jobs:
           go-version-file: go.mod
       # The package comes first: go test hands everything after a flag it does
       # not know, such as -rapid.checks, to the test binary.
-      - run: go test ./internal/repo/ -run '^TestRepositoryModel(Local)?$' -v -timeout 50m -rapid.checks=500
+      - run: go test ./internal/repo/ -run '^TestRepositoryModel(Local)?$' -count=1 -v -timeout 50m -rapid.checks=500
 
   chaos:
     # pentym killed at random moments, its network cut and slowed, its disk
