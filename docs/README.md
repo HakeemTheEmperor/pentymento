@@ -46,6 +46,7 @@ The [operations guide](how-to/README.md):
 
 - [Design documents](design/): the product requirements, the software design, the brand guidelines and the build order
 - [Run the benchmarks on AWS](benchmark-on-aws.md): the benchmark machine, step by step
+- [Release Pentymento](releasing.md): what a release publishes, its one-time setup, cutting one and verifying it
 - [Record the demo](demo/README.md): the two-act demo GIF, from a script
 - [Brand kit](brand/README.md): the logo, colours and type
 - [Contributing](../CONTRIBUTING.md), [security policy](../SECURITY.md), [trademark policy](../TRADEMARKS.md)

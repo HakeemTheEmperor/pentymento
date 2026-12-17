@@ -37,3 +37,6 @@ testdata/rapid/
 
 # Benchmark machine settings (bench/bench.env.example)
 bench/bench.env
+
+# GoReleaser output (make release-check)
+/dist/

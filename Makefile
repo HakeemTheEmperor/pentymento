@@ -10,6 +10,8 @@ GOVULNCHECK_VERSION ?= v1.10.0
 GOSEC_VERSION ?= v2.30.0
 GO_LICENSES_VERSION ?= v2.0.1
 BENCHSTAT_VERSION ?= v0.0.0-20261117185222-4febdb082b2c
+# Also pinned in .github/workflows/release.yml.
+GORELEASER_VERSION ?= v2.20.6
 
 # Dependency licences compatible with Apache 2.0 (PRD 10.4).
 ALLOWED_LICENSES ?= Apache-2.0,MIT,BSD-2-Clause,BSD-3-Clause,ISC,MPL-2.0
@@ -50,7 +52,7 @@ BASE ?= origin/main
 # with it.
 RACE ?= $(if $(filter 1,$(shell $(GO) env CGO_ENABLED)),-race,)
 
-.PHONY: test test-integration fuzz bench bench-micro bench-setup bench-build bench-report benchstat lint brand leaktest commits messages licenses vulncheck gosec
+.PHONY: test test-integration fuzz bench bench-micro bench-setup bench-build bench-report benchstat lint brand leaktest commits messages licenses vulncheck gosec release-check
 
 ## test: unit tests (no Docker needed)
 test:
@@ -139,3 +141,9 @@ vulncheck:
 ## gosec: security static analysis
 gosec:
 	$(GO) run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet -tags $(TAGS) ./...
+
+## release-check: check the GoReleaser config and build every release
+## archive into dist/ as a snapshot, unsigned and published nowhere
+release-check:
+	$(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) check
+	TAP_GITHUB_TOKEN=unused $(GO) run github.com/goreleaser/goreleaser/v2@$(GORELEASER_VERSION) release --snapshot --clean --skip=sign
