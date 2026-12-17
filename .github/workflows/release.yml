@@ -3,9 +3,12 @@
 
 # Release pipeline (PRD 10.2): everything in the PR and nightly pipelines,
 # real AWS S3 and R2, and service installs on Linux, macOS and Windows; it
-# gates the release. It also runs by hand (workflow_dispatch), to check a
-# branch before tagging. Later chunks add the remaining gates and
-# GoReleaser.
+# gates the release, and publishes only when every gate passed. On a tag
+# it publishes the binaries, the GitHub release, the container image, the
+# Homebrew tap and the Scoop bucket. Run by hand (workflow_dispatch), it
+# checks a branch: every gate, then a snapshot build that publishes
+# nothing. A run takes about three and a half hours, most of it the
+# nightly soak. docs/releasing.md says how to release.
 
 name: release
 
@@ -18,6 +21,39 @@ permissions:
   contents: read
 
 jobs:
+  pr:
+    name: pr
+    uses: ./.github/workflows/pr.yml
+
+  nightly:
+    name: nightly
+    uses: ./.github/workflows/nightly.yml
+
+  storage:
+    # The conformance suite and a multipart upload against real AWS S3 and
+    # Cloudflare R2 (internal/backend/s3/real_integration_test.go). Each
+    # run writes a few thousand small objects under a fresh prefix and
+    # deletes them; a lifecycle rule on each bucket removes leftovers.
+    name: real storage (AWS S3, Cloudflare R2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PENTYM_TEST_REAL_STORAGE: s3,r2
+      PENTYM_TEST_S3_BUCKET: ${{ secrets.PENTYM_TEST_S3_BUCKET }}
+      PENTYM_TEST_S3_REGION: ${{ secrets.PENTYM_TEST_S3_REGION }}
+      PENTYM_TEST_S3_ACCESS_KEY_ID: ${{ secrets.PENTYM_TEST_S3_ACCESS_KEY_ID }}
+      PENTYM_TEST_S3_SECRET_ACCESS_KEY: ${{ secrets.PENTYM_TEST_S3_SECRET_ACCESS_KEY }}
+      PENTYM_TEST_R2_BUCKET: ${{ secrets.PENTYM_TEST_R2_BUCKET }}
+      PENTYM_TEST_R2_ENDPOINT: ${{ secrets.PENTYM_TEST_R2_ENDPOINT }}
+      PENTYM_TEST_R2_ACCESS_KEY_ID: ${{ secrets.PENTYM_TEST_R2_ACCESS_KEY_ID }}
+      PENTYM_TEST_R2_SECRET_ACCESS_KEY: ${{ secrets.PENTYM_TEST_R2_SECRET_ACCESS_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test -tags integration -run '^TestRealStorage$' -count=1 -v -timeout 35m ./internal/backend/s3/
+
   service:
     # Build Order C31: the agent installs, starts, stops and uninstalls as a
     # real service on each platform, against a local test repository.
@@ -167,3 +203,146 @@ jobs:
         run: kind load docker-image pentym:ci --name pentym
       - name: failover
         run: bash deploy/kubernetes/test/failover.sh
+
+  publish:
+    # Only after every gate passed. On a tag: the container image (signed
+    # and attested), then the binaries, checksums, signature, GitHub
+    # release, tap and bucket (GoReleaser), and provenance for the
+    # archives. By hand: a GoReleaser snapshot, signed, published nowhere.
+    name: publish
+    needs: [pr, nightly, storage, service, image, kubernetes]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write # the GitHub release
+      packages: write # the image on ghcr.io
+      id-token: write # Sigstore keyless signing and attestations
+      attestations: write
+    env:
+      IMAGE: ghcr.io/hakeemtheemperor/pentymento
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: sigstore/cosign-installer@v4
+        with:
+          cosign-release: v3.1.6
+      - name: release notes from CHANGELOG.md
+        if: env.RELEASE == 'true'
+        run: go run ./internal/devtools/relnotes "$GITHUB_REF_NAME" | tee "$RUNNER_TEMP/notes.md"
+
+      - uses: docker/setup-qemu-action@v4
+        if: env.RELEASE == 'true'
+      - uses: docker/setup-buildx-action@v4
+        if: env.RELEASE == 'true'
+      - uses: docker/login-action@v4
+        if: env.RELEASE == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # 1.2.3, 1.2 and 1, and latest; a pre-release gets only its own tag.
+      - id: meta
+        if: env.RELEASE == 'true'
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+      - id: build
+        if: env.RELEASE == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ steps.meta.outputs.version }}
+      - name: sign the image
+        if: env.RELEASE == 'true'
+        run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"
+      - uses: actions/attest-build-provenance@v4
+        if: env.RELEASE == 'true'
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.6
+          args: ${{ env.RELEASE == 'true' && format('release --clean --release-notes={0}/notes.md', runner.temp) || 'release --snapshot --clean' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+      - uses: actions/attest-build-provenance@v4
+        if: env.RELEASE == 'true'
+        with:
+          subject-checksums: dist/checksums.txt
+      - name: keep the cask and the Scoop manifest
+        uses: actions/upload-artifact@v6
+        with:
+          name: manifests
+          path: |
+            dist/homebrew/
+            dist/scoop/
+          retention-days: 7
+      - name: keep the snapshot
+        if: env.RELEASE != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt*
+          retention-days: 7
+
+  packages:
+    # The cask and the Scoop manifest just generated install the published
+    # archives and run. A pre-release's are not pushed to the tap and the
+    # bucket, so a release candidate is where they are first proven.
+    name: install (${{ matrix.os }})
+    needs: publish
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: manifests
+      - name: Homebrew cask
+        if: runner.os == 'macOS'
+        run: |
+          # Homebrew installs casks only from a tap: make a local one.
+          brew tap-new --no-git pentym/check
+          tap=$(brew --repository pentym/check)
+          mkdir -p "$tap/Casks"
+          cp homebrew/Casks/pentym.rb "$tap/Casks/"
+          brew install --cask pentym/check/pentym
+          pentym --version | tee version.txt
+          grep -F "pentym ${GITHUB_REF_NAME#v} " version.txt
+      - name: Scoop manifest
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-RestMethod -Uri https://get.scoop.sh -OutFile install-scoop.ps1
+          .\install-scoop.ps1 -RunAsAdmin
+          $env:PATH = "$env:USERPROFILE\scoop\shims;$env:PATH"
+          scoop install .\scoop\pentym.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $v = pentym --version
+          $v
+          if ($v -notlike "pentym $($env:GITHUB_REF_NAME.Substring(1)) *") { exit 1 }

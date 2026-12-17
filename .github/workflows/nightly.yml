@@ -2,7 +2,8 @@
 # Copyright 2026 Toluwalase Akinyemi
 
 # Nightly pipeline (PRD 10.2): the full database version matrix, chaos
-# tests, long fuzzing, the soak test and the golden repositories.
+# tests, long fuzzing, the soak test and the golden repositories. The
+# release pipeline runs it too, on the tagged commit.
 
 name: nightly
 
@@ -10,6 +11,7 @@ on:
   schedule:
     - cron: "0 2 * * *"
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -187,7 +189,8 @@ jobs:
     # Build Order C33: external links in the documentation. Relative links,
     # anchors and glossary terms are checked offline on every PR (make
     # lint); outside sites are checked here, so one being down never blocks
-    # a change. pentymento.dev and the release pages exist from v1.0.
+    # a change. pentymento.dev, the release pages and the changelog's
+    # comparisons between tags exist from v1.0.
     name: external links
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -200,7 +203,7 @@ jobs:
             --no-progress --max-retries 3 --accept 200,206,429
             --exclude-path docs/design
             --exclude '^https?://(www\.)?pentymento\.dev'
-            --exclude '^https://github\.com/HakeemTheEmperor/pentymento/releases'
+            --exclude '^https://github\.com/HakeemTheEmperor/pentymento/(releases|compare)'
             --exclude '^https?://(127\.0\.0\.1|localhost)'
             './**/*.md'
 

@@ -6,19 +6,22 @@
 # secret-leak test, the message-ID registry check, licence, vulnerability
 # and security checks, and the integration subset (Postgres 17, MongoDB
 # 8.0).
-# Target: under 15 minutes.
+# Target: under 15 minutes. The release pipeline runs it too, on the
+# tagged commit, without the jobs that compare a pull request with its
+# base.
 
 name: pr
 
 on:
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-${{ github.event.pull_request.number }}
+  group: pr-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -35,6 +38,7 @@ jobs:
 
   commits:
     name: commits and DCO
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -60,6 +64,7 @@ jobs:
 
   messages:
     name: message IDs
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -171,6 +176,7 @@ jobs:
     # (PRD 10.3). Time regressions over 10% become warning annotations; they
     # do not fail the job, because shared runners are too noisy to gate on.
     name: bench
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

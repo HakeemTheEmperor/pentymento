@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+
+# GoReleaser (PRD 11.2, Build Order C35): binaries for Linux, macOS and
+# Windows on amd64 and arm64, checksums signed with Sigstore, the GitHub
+# release with notes from CHANGELOG.md, the Homebrew tap and the Scoop
+# bucket. The container image is built from deploy/docker/Dockerfile by
+# the release workflow. docs/releasing.md says how to release.
+#
+# Check it locally: make release-check.
+
+version: 2
+
+project_name: pentym
+
+builds:
+  - id: pentym
+    main: ./cmd/pentym
+    binary: pentym
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    # The commit's time, not the build's, so the same tag builds the same
+    # bytes.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: pentym
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - NOTICE
+      - README.md
+      - CHANGELOG.md
+
+checksum:
+  name_template: checksums.txt
+
+# Keyless: cosign signs with the release workflow's GitHub identity, so
+# there is no key to keep. docs/releasing.md shows how to verify.
+signs:
+  - cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+    artifacts: checksum
+
+homebrew_casks:
+  - name: pentym
+    ids: [pentym]
+    binaries: [pentym]
+    homepage: https://github.com/HakeemTheEmperor/pentymento
+    description: Point-in-time recovery and undo-DROP for Postgres and MongoDB
+    repository:
+      owner: HakeemTheEmperor
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    # Pre-releases (v1.0.0-rc.1) are not published to the tap.
+    skip_upload: auto
+    # The binaries are signed with Sigstore, not by Apple: without this,
+    # macOS refuses to run a downloaded binary that is not notarized.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/pentym"]
+          end
+
+scoops:
+  - name: pentym
+    ids: [pentym]
+    homepage: https://github.com/HakeemTheEmperor/pentymento
+    description: Point-in-time recovery and undo-DROP for Postgres and MongoDB
+    license: Apache-2.0
+    repository:
+      owner: HakeemTheEmperor
+      name: scoop-bucket
+      branch: main
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    skip_upload: auto
+
+release:
+  github:
+    owner: HakeemTheEmperor
+    name: pentymento
+  # v1.0.0-rc.1 is marked as a pre-release.
+  prerelease: auto
+
+# The release notes come from CHANGELOG.md (internal/devtools/relnotes),
+# passed with --release-notes.
+changelog:
+  disable: true
