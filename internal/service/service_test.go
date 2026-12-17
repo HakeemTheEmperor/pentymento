@@ -107,10 +107,22 @@ type fakeSystem struct {
 	ran      [][]string
 	owned    []string
 	dsclIDs  string
+	// svc, when set, has registered records whether the service was
+	// installed when each command ran.
+	svc        *fakeSvc
+	registered []bool
+	// fail is a command that fails.
+	fail string
 }
 
 func (f *fakeSystem) Run(_ context.Context, name string, args ...string) ([]byte, error) {
 	f.ran = append(f.ran, append([]string{name}, args...))
+	if f.svc != nil {
+		f.registered = append(f.registered, f.svc.installed)
+	}
+	if name == f.fail {
+		return []byte("No mapping between account names and security IDs was done."), errors.New("exit status 1332")
+	}
 	if name == "dscl" && slices.Contains(args, "-list") {
 		return []byte(f.dsclIDs), nil
 	}
@@ -202,14 +214,37 @@ func TestInstallDarwin(t *testing.T) {
 
 func TestInstallWindows(t *testing.T) {
 	dir := t.TempDir()
-	sys := &fakeSystem{elevated: true, paths: map[string]bool{}}
+	svc := &fakeSvc{}
+	sys := &fakeSystem{elevated: true, paths: map[string]bool{}, svc: svc}
 	s := Spec{OS: "windows", Executable: `C:\pentym.exe`, ConfigPath: dir + `\config.yaml`}
-	m := &Manager{Spec: s, Sys: sys, svc: &fakeSvc{}}
+	m := &Manager{Spec: s, Sys: sys, svc: svc}
 	if _, err := m.Install(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if len(sys.ran) != 1 || strings.Join(sys.ran[0], " ") != "icacls "+dir+` /grant NT SERVICE\pentym:(OI)(CI)RX` {
 		t.Errorf("ran %v", sys.ran)
+	}
+	// NT SERVICE\pentym exists only once the service does.
+	if !slices.Equal(sys.registered, []bool{true}) {
+		t.Errorf("icacls ran before the service was registered")
+	}
+	if !svc.installed {
+		t.Errorf("service not registered")
+	}
+}
+
+// A failed grant removes the service install registered.
+func TestInstallWindowsGrantFails(t *testing.T) {
+	svc := &fakeSvc{}
+	sys := &fakeSystem{elevated: true, paths: map[string]bool{}, svc: svc, fail: "icacls"}
+	s := Spec{OS: "windows", Executable: `C:\pentym.exe`, ConfigPath: t.TempDir() + `\config.yaml`}
+	m := &Manager{Spec: s, Sys: sys, svc: svc}
+	_, err := m.Install(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "No mapping") {
+		t.Fatalf("err = %v", err)
+	}
+	if svc.installed {
+		t.Errorf("the service is left registered")
 	}
 }
 
