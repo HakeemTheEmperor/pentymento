@@ -123,6 +123,7 @@ make lint
 | --- | --- |
 | `make test` | Unit tests, with the race detector where cgo is available |
 | `make test-integration` | Unit tests plus database integration tests (needs Docker) |
+| `make fuzz` | Every fuzz target, for `FUZZTIME` (default 10s) each |
 | `make bench-micro` | Microbenchmarks: the chunker, chunk IDs, compression, encryption and packs |
 | `make bench` | The macro benchmarks on the documented machine; see [bench/README.md](bench/README.md) |
 | `make bench-report` | Regenerate the benchmark summaries and README's "By the numbers" from `bench/results` |
@@ -144,12 +145,19 @@ Integration tests carry the `integration` build tag, so `make test` never needs 
 PENTYM_TEST_POSTGRES=17 PENTYM_TEST_MONGODB=8.0 make test-integration
 ```
 
+The chaos and soak tests take many minutes to hours, so `make test-integration` skips them. `PENTYM_TEST_CHAOS` sets the rounds of faults, and `PENTYM_TEST_SOAK` how long to soak:
+
+```sh
+PENTYM_TEST_CHAOS=10 go test -tags integration -run '^TestChaos' -v -timeout 60m ./cmd/pentym/
+PENTYM_TEST_SOAK=15m go test -tags integration -run '^TestSoak$' -v -timeout 60m ./cmd/pentym/
+```
+
 ### Continuous integration
 
 | Pipeline | Runs | When |
 | --- | --- | --- |
-| `pr` | Lint, unit tests with `-race` on Linux, macOS and Windows, commits and DCO, secret leak, message IDs, licences, `govulncheck`, `gosec`, integration on Postgres 17 and MongoDB 8.0, benchmarks | Every pull request to `main` |
-| `nightly` | Integration on every supported Postgres and MongoDB version, and external links in the docs | Daily at 02:00 UTC, or by hand |
+| `pr` | Lint, unit tests with `-race` on Linux, macOS and Windows, short fuzzing, commits and DCO, secret leak, message IDs, licences, `govulncheck`, `gosec`, integration on Postgres 17 and MongoDB 8.0, benchmarks | Every pull request to `main` |
+| `nightly` | Integration on every supported Postgres and MongoDB version, chaos tests, 10 minutes of fuzzing per target, a 3-hour soak test, the golden repositories, and external links in the docs | Daily at 02:00 UTC, or by hand |
 | `release` | Release gates | Pushing a `v*` tag |
 | `bench` | The macro benchmarks at small scale against a local MinIO; by hand, the full run on the self-hosted benchmark machine ([bench/README.md](bench/README.md)) | Daily at 03:00 UTC, or by hand |
 

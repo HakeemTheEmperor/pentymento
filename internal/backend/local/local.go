@@ -280,6 +280,8 @@ func (b *Backend) Delete(ctx context.Context, key string) error {
 	return syncDir(filepath.Dir(p))
 }
 
+var _ backend.TempCleaner = (*Backend)(nil)
+
 // CleanTemp removes temporary files left by interrupted writes that are
 // older than olderThan, and returns how many it removed.
 func (b *Backend) CleanTemp(ctx context.Context, olderThan time.Duration) (int, error) {

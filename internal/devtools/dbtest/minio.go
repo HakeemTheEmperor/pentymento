@@ -31,6 +31,14 @@ type MinIO struct {
 	Bucket   string
 	// AccessKey and SecretKey are the root user's keys.
 	AccessKey, SecretKey string
+
+	container testcontainers.Container
+}
+
+// InternalAddr is the server's host:port for other containers.
+func (m *MinIO) InternalAddr(t testing.TB) string {
+	t.Helper()
+	return internalAddr(t, m.container, "9000")
 }
 
 // StartMinIO starts MinIO with a bucket named pentym and stops it when the
@@ -51,7 +59,7 @@ func StartMinIO(t testing.TB) *MinIO {
 	if err != nil {
 		t.Fatalf("MinIO address: %v", err)
 	}
-	m := &MinIO{Endpoint: "http://" + addr, Bucket: "pentym", AccessKey: c.Username, SecretKey: c.Password}
+	m := &MinIO{Endpoint: "http://" + addr, Bucket: "pentym", AccessKey: c.Username, SecretKey: c.Password, container: c}
 	client := s3.New(s3.Options{
 		Region: "us-east-1", BaseEndpoint: aws.String(m.Endpoint), UsePathStyle: true,
 		Credentials: credentials.NewStaticCredentialsProvider(m.AccessKey, m.SecretKey, ""),

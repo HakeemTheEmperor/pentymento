@@ -121,7 +121,7 @@ repository:
 
 - Without `credentials`, pentym uses the AWS default credential chain: the `AWS_*` environment variables, the shared configuration and credentials files, then instance roles, IRSA or OIDC web identity. These need no secret in the config.
 - pentym needs the bucket to support conditional writes (`If-None-Match: *` on `PUT`). `pentym init` tests this and records the result in the repository; on storage without it, locks and capture leases use a weaker fallback ([PTM-3005](../errors/PTM-3005.md)).
-- Objects up to 16 MiB are sent in one request, larger ones in 16 MiB parts. Requests are retried on throttling, server errors and network errors, with backoff from 1 second to 5 minutes, and at most 16 run at once.
+- Objects up to 16 MiB are sent in one request, larger ones in 16 MiB parts. Requests are retried on throttling, server errors and network errors, including a connection that stays silent for 2 minutes, with backoff from 1 second to 5 minutes, and at most 16 run at once.
 - **Egress costs.** Restores, verification and `pentym check --full` read data back from the bucket, which most providers charge for (egress). Prices differ widely: Cloudflare R2 charges nothing for egress, and AWS S3 charges per GB read out of the region. Account for verification reads when choosing a provider.
 - Commands that unlock the repository (such as `pentym key add`) ask for the passphrase in a terminal. Without a terminal (scripts, cron, CI) they read `key` instead; without either they stop with [PTM-4004](../errors/PTM-4004.md).
 - A `key` value that starts with `AGE-SECRET-KEY-` is used as an age identity; anything else as a passphrase or paper recovery code. pentym tries it against every slot of that kind; `--slot <id>` limits it to one.

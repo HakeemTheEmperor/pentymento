@@ -20,6 +20,8 @@ pentym exposes Prometheus metrics at `/metrics` on the agent's control socket an
 | `pentym_lease_held` | gauge | `target` | 1 while this agent holds the target's capture lease, otherwise 0 |
 | `pentym_verify_last_result` | gauge | `target`, `level` | Result of the last verify with a preset (`level` is `quick`, `standard` or `deep`): 1 passed, 0 failed |
 
+The agent also exposes the standard Prometheus metrics of the Go runtime (`go_*`, such as `go_goroutines` and `go_memstats_heap_inuse_bytes`) and, on Linux and Windows, of its process (`process_*`, such as `process_resident_memory_bytes` and `process_open_fds`). Use them to watch the agent's own memory and open files.
+
 Where the values come from:
 
 - Capture metrics (`capture_lag`, `pg_slot_retained_wal_bytes`, `mongo_oplog_window`) are read every 30 seconds while the agent captures a target.

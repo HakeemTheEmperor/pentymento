@@ -253,6 +253,75 @@ func TestBrokenBody(t *testing.T) {
 	}
 }
 
+// TestStalledConnection: storage that stops answering on an open
+// connection, before its response or within a body, is given up on after
+// the stall timeout, and the request is tried again.
+func TestStalledConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	b, f := newFake(t, "", func(o *Options) { o.StallTimeout = 200 * time.Millisecond })
+	release := make(chan struct{})
+	defer close(release) // the server closes once its handlers return
+	var puts, gets atomic.Int32
+	f.Fault = func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case r.Method == http.MethodPut && puts.Add(1) == 1:
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-release
+			return true
+		case r.Method == http.MethodGet && gets.Add(1) == 1:
+			w.Header().Set("Content-Length", "5")
+			w.Header().Set("Content-Range", "bytes 0-4/5")
+			w.WriteHeader(206)
+			_, _ = w.Write([]byte("he"))
+			_ = http.NewResponseController(w).Flush()
+			<-release
+			return true
+		}
+		return false
+	}
+	if err := b.Put(ctx, "data/s", strings.NewReader("hello"), backend.PutOptions{}); err != nil {
+		t.Fatalf("a PUT whose first attempt got no answer: %v", err)
+	}
+	rc, err := b.Get(ctx, "data/s", nil)
+	if err != nil {
+		t.Fatalf("a GET whose first attempt stopped in the body: %v", err)
+	}
+	defer func() { _ = rc.Close() }()
+	if got, err := io.ReadAll(rc); err != nil || string(got) != "hello" {
+		t.Errorf("read %q, %v", got, err)
+	}
+	if puts.Load() != 2 || gets.Load() < 2 {
+		t.Errorf("%d PUTs and %d GETs, want each tried again once", puts.Load(), gets.Load())
+	}
+}
+
+// TestSlowResponse: a response that keeps arriving is not a stall, however
+// long it takes in all.
+func TestSlowResponse(t *testing.T) {
+	b, f := newFake(t, "", func(o *Options) { o.StallTimeout = 500 * time.Millisecond })
+	data := []byte("0123456789")
+	var gets atomic.Int32
+	f.Fault = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodGet {
+			return false
+		}
+		gets.Add(1)
+		w.Header().Set("Content-Length", "10")
+		w.Header().Set("Content-Range", "bytes 0-9/10")
+		w.WriteHeader(206)
+		for i := range data {
+			_, _ = w.Write(data[i : i+1])
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(100 * time.Millisecond)
+		}
+		return true
+	}
+	if got := get(t, b, "data/slow", nil); !bytes.Equal(got, data) || gets.Load() != 1 {
+		t.Errorf("read %q in %d requests, want all of it in 1", got, gets.Load())
+	}
+}
+
 // TestObjectChangedDuringRead: blocks after the first must come from the
 // same version of the object.
 func TestObjectChangedDuringRead(t *testing.T) {

@@ -91,7 +91,7 @@ Every value pentym uses when you set nothing, in one place. Values you can chang
 | Chunks | FastCDC, 256 KiB minimum, 1 MiB average, 4 MiB maximum |
 | Compression | zstd at its default level (about level 3); a chunk is stored raw when zstd would save under 3% |
 | Packs | Closed at 16 MiB, so 16 to 20 MiB |
-| S3 uploads | One request up to 16 MiB, then 16 MiB parts; at most 16 requests at once; retried with backoff from 1 s to 5 min |
+| S3 uploads | One request up to 16 MiB, then 16 MiB parts; at most 16 requests at once; retried with backoff from 1 s to 5 min, also when a connection stays silent for 2 min |
 | Key slots (Argon2id) | 64 MiB, 3 passes, 4 lanes, a 16-byte random salt |
 
 ## Logs

@@ -102,7 +102,11 @@ func (p *Postgres) Exec(t testing.TB, cmd ...string) string {
 // does, and returns its exit code and output. Unlike Exec it does not fail
 // the test, so it suits a load run in the background.
 func (p *Postgres) ExecContext(ctx context.Context, cmd ...string) (int, string, error) {
-	code, r, err := p.container.Exec(ctx, cmd, tcexec.Multiplexed())
+	return execContext(ctx, p.container, cmd)
+}
+
+func execContext(ctx context.Context, c testcontainers.Container, cmd []string) (int, string, error) {
+	code, r, err := c.Exec(ctx, cmd, tcexec.Multiplexed())
 	if err != nil {
 		return code, "", err
 	}
@@ -118,19 +122,37 @@ func (p *Postgres) Psql(t testing.TB, script string) string {
 	return p.Exec(t, "sh", "-c", `printf '%s' "$0" | psql -X -q -v ON_ERROR_STOP=1 -U pentym_test -d pentym_test -f -`, script)
 }
 
+// InternalAddr is the server's host:port for other containers.
+func (p *Postgres) InternalAddr(t testing.TB) string {
+	t.Helper()
+	return internalAddr(t, p.container, "5432")
+}
+
+// CopyFile copies a file of the host into the container.
+func (p *Postgres) CopyFile(t testing.TB, from, to string, mode int64) {
+	t.Helper()
+	copyFile(t, p.container, from, to, mode)
+}
+
+func copyFile(t testing.TB, c testcontainers.Container, from, to string, mode int64) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if err := c.CopyFileToContainer(ctx, from, to, mode); err != nil {
+		t.Fatalf("copy %s into the container: %v", from, err)
+	}
+}
+
 // StartPostgres starts a Postgres container of the given major version and
 // stops it when the test finishes.
-func StartPostgres(t testing.TB, version string) *Postgres {
+func StartPostgres(t testing.TB, version string, opts ...testcontainers.ContainerCustomizer) *Postgres {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	c, err := tcpostgres.Run(ctx, "postgres:"+version,
-		tcpostgres.WithDatabase("pentym_test"),
-		tcpostgres.WithUsername("pentym_test"),
-		tcpostgres.WithPassword(randomPassword(t)),
-		tcpostgres.BasicWaitStrategies(),
-	)
+	opts = append([]testcontainers.ContainerCustomizer{tcpostgres.WithDatabase("pentym_test"),
+		tcpostgres.WithUsername("pentym_test"), tcpostgres.WithPassword(randomPassword(t)), tcpostgres.BasicWaitStrategies()}, opts...)
+	c, err := tcpostgres.Run(ctx, "postgres:"+version, opts...)
 	testcontainers.CleanupContainer(t, c)
 	if err != nil {
 		t.Fatalf("start postgres:%s: %v", version, err)
@@ -158,6 +180,41 @@ type MongoDB struct {
 
 	container *tcmongodb.MongoDBContainer
 	password  string
+}
+
+// InternalAddr is the server's host:port for other containers.
+func (m *MongoDB) InternalAddr(t testing.TB) string {
+	t.Helper()
+	return internalAddr(t, m.container, "27017")
+}
+
+// ExecContext is Postgres.ExecContext for the MongoDB container, which
+// holds mongodump and mongorestore.
+func (m *MongoDB) ExecContext(ctx context.Context, cmd ...string) (int, string, error) {
+	return execContext(ctx, m.container, cmd)
+}
+
+// CopyFile copies a file of the host into the container.
+func (m *MongoDB) CopyFile(t testing.TB, from, to string, mode int64) {
+	t.Helper()
+	copyFile(t, m.container, from, to, mode)
+}
+
+// ReadFile reads a file of the container.
+func (m *MongoDB) ReadFile(t testing.TB, path string) []byte {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	rc, err := m.container.CopyFileFromContainer(ctx, path)
+	if err != nil {
+		t.Fatalf("read %s in the container: %v", path, err)
+	}
+	defer func() { _ = rc.Close() }()
+	b, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read %s in the container: %v", path, err)
+	}
+	return b
 }
 
 // Mongosh runs a script with mongosh inside the container, logged in as
@@ -191,9 +248,9 @@ func (m *MongoDB) MongoshContext(ctx context.Context, script string) (string, er
 
 // StartMongoDB starts a MongoDB container of the given version as a
 // single-node replica set and stops it when the test finishes.
-func StartMongoDB(t testing.TB, version string) *MongoDB {
+func StartMongoDB(t testing.TB, version string, opts ...testcontainers.ContainerCustomizer) *MongoDB {
 	t.Helper()
-	return startReplicaSet(t, version)
+	return startReplicaSet(t, version, opts...)
 }
 
 // StartMongoDBSmallOplog starts a single-node replica set like StartMongoDB

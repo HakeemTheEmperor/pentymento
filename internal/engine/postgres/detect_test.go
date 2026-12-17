@@ -238,3 +238,22 @@ func FuzzClassify(f *testing.F) {
 		}
 	})
 }
+
+// FuzzDecodeCatalog: any stored catalog decodes or is refused, and
+// classifying a commit against one that decodes does not fail.
+func FuzzDecodeCatalog(f *testing.F) {
+	data, _, err := catalog(commitTime, ordersRels()...).encode()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add([]byte(data))
+	f.Add([]byte(`{"databases":null}`))
+	f.Fuzz(func(_ *testing.T, b []byte) {
+		c, err := decodeCatalog(b)
+		if err != nil {
+			return
+		}
+		_ = c.readAt(appDB)
+		_ = classify(commit([]walrec.Locator{loc(16400)}, nil), c, c)
+	})
+}

@@ -10,6 +10,8 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -214,9 +216,27 @@ func TestPrune(t *testing.T) {
 		t.Fatalf("%d snapshots after planning", len(snaps))
 	}
 
+	// Two writes a crash interrupted: one long ago, one within the margin.
+	root := f.r.Backend().(*local.Backend).Root()
+	stale, fresh := filepath.Join(root, "data", ".tmp-stale"), filepath.Join(root, "data", ".tmp-fresh")
+	for _, p := range []string{stale, fresh} {
+		if err := os.WriteFile(p, []byte("half a pack"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(stale, time.Time{}, time.Now().Add(-25*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+
 	res, err := p.Run(ctx, pl)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) || res.TempFiles != 1 {
+		t.Errorf("the old temporary file: %v; %d removed, want 1", err, res.TempFiles)
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Errorf("the recent temporary file: %v", err)
 	}
 	if res.GCDone == nil || res.GCDone.Deleted != pl.GC.Deleted {
 		t.Errorf("collected %+v, estimated %+v", res.GCDone, pl.GC)

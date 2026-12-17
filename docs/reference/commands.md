@@ -258,7 +258,7 @@ It first prints what it will delete: per target, the snapshots kept and forgotte
 
 - It needs a full key slot, since garbage collection reads every snapshot's chunk lists, and storage credentials that can delete.
 - If a target's last 3 backups failed, it keeps all that target's snapshots and says so ([PTM-3006](../errors/PTM-3006.md)).
-- While a backup holds its shared lock, the first phase still runs, garbage collection reports the lock ([PTM-3004](../errors/PTM-3004.md)) and the command exits with code 1; the next prune collects the garbage. It also removes lock records left by crashed processes (not refreshed for 30 minutes).
+- While a backup holds its shared lock, the first phase still runs, garbage collection reports the lock ([PTM-3004](../errors/PTM-3004.md)) and the command exits with code 1; the next prune collects the garbage. It also removes lock records left by crashed processes (not refreshed for 30 minutes) and, on local storage, the temporary files of writes a crash interrupted, once they are older than the safety margin.
 - If a snapshot references a chunk the index does not list, garbage collection deletes nothing ([PTM-3007](../errors/PTM-3007.md)).
 - It is journaled as `prune`, with what it deleted and the bytes freed.
 

@@ -25,6 +25,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rogpeppe/go-internal/testscript"
+	"github.com/testcontainers/testcontainers-go"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	mopts "go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -97,7 +98,9 @@ func TestDemo(t *testing.T) {
 func buildPentym(t *testing.T) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "pentym")
-	out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput() // #nosec G204 -- builds this package
+	cmd := exec.Command("go", "build", "-o", bin, ".") // #nosec G204 -- builds this package
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")    // as released, and so it runs in any container
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
@@ -111,9 +114,9 @@ type demoPG struct {
 	cfg *pgconn.Config
 }
 
-func demoPostgres(t *testing.T) *demoPG {
+func demoPostgres(t *testing.T, opts ...testcontainers.ContainerCustomizer) *demoPG {
 	t.Helper()
-	p := &demoPG{Postgres: dbtest.StartPostgres(t, dbtest.PostgresVersions()[0])}
+	p := &demoPG{Postgres: dbtest.StartPostgres(t, dbtest.PostgresVersions()[0], opts...)}
 	cfg, err := pgconn.ParseConfig(p.ConnString)
 	if err != nil {
 		t.Fatal(err)
@@ -202,9 +205,9 @@ func quoteLiteral(s string) string { return "'" + strings.ReplaceAll(s, "'", "''
 // demoMG is the demo's MongoDB replica set, with pentym's users.
 type demoMG struct{ *dbtest.MongoDB }
 
-func demoMongoDB(t *testing.T) *demoMG {
+func demoMongoDB(t *testing.T, opts ...testcontainers.ContainerCustomizer) *demoMG {
 	t.Helper()
-	m := &demoMG{dbtest.StartMongoDB(t, dbtest.MongoDBVersions()[0])}
+	m := &demoMG{dbtest.StartMongoDB(t, dbtest.MongoDBVersions()[0], opts...)}
 	script, err := (&mongodb.Engine{}).RoleScript(engine.RoleOptions{Passwords: map[string]string{
 		engine.BackupRole: demoSecrets["DEMO_MG_BACKUP"], engine.RestoreRole: demoSecrets["DEMO_MG_RESTORE"],
 	}})
@@ -282,7 +285,7 @@ func (l *demoLoad) start() error {
 	// its end is an error only while the load starts.
 	ended := make(chan error, 1)
 	l.wg.Go(func() {
-		code, out, err := l.pg.ExecContext(ctx, "pgbench", "-n", "-c", "2", "-R", "20", "-T", "3600", "-U", l.pg.cfg.User, "app")
+		code, out, err := l.pg.ExecContext(ctx, "pgbench", "-n", "-c", "2", "-R", "20", "-T", "86400", "-U", l.pg.cfg.User, "app")
 		ended <- fmt.Errorf("pgbench ended: exit code %d, %v: %s", code, err, out)
 	})
 	l.wg.Go(func() {
@@ -454,49 +457,67 @@ func freeAddr(t *testing.T) string {
 // port, with the side-instance providers and tools the integration tests
 // use.
 func demoConfig(work string, pg *demoPG, mg *demoMG, health string) string {
-	var b strings.Builder
-	w := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
-	w("repository:")
-	w("  path: %q", filepath.Join(work, "repo"))
-	w("  key: env:DEMO_AGENT_KEY")
-	w("work_dir: %q", filepath.Join(work, "work"))
+	return fmt.Sprintf(`repository:
+  path: %q
+  key: env:DEMO_AGENT_KEY
+work_dir: %q
+agent:
+  health_listen: %s
+notify:
+  channels:
+    team-slack:
+      type: slack
+      url: env:DEMO_SLACK_URL
+`, filepath.Join(work, "repo"), filepath.Join(work, "work"), health) +
+		toolsConfig() + "targets:\n" + pgTargetConfig(pg.addr()) + mgTargetConfig(mg.TargetURI)
+}
+
+// addr is the server's host:port.
+func (p *demoPG) addr() string { return net.JoinHostPort(p.cfg.Host, strconv.Itoa(int(p.cfg.Port))) }
+
+// toolsConfig is the config's side-instance providers and tools, from the
+// environment variables every integration test uses.
+func toolsConfig() string {
+	out := ""
 	if p := os.Getenv("PENTYM_TEST_PROVIDERS"); p != "" {
-		w("instance_provider: [%s]", p)
+		out += "instance_provider: [" + p + "]\n"
 	}
-	if dir := os.Getenv("PENTYM_TEST_POSTGRES_BIN"); dir != "" {
-		w("tools:")
-		w("  postgres: [%q]", dir)
-		if mdir := os.Getenv("PENTYM_TEST_MONGODB_BIN"); mdir != "" {
-			w("  mongodb: [%q]", mdir)
+	tools := ""
+	for _, t := range []struct{ engine, env string }{{"postgres", "PENTYM_TEST_POSTGRES_BIN"}, {"mongodb", "PENTYM_TEST_MONGODB_BIN"}} {
+		if dir := os.Getenv(t.env); dir != "" {
+			tools += fmt.Sprintf("  %s: [%q]\n", t.engine, dir)
 		}
-	} else if mdir := os.Getenv("PENTYM_TEST_MONGODB_BIN"); mdir != "" {
-		w("tools:")
-		w("  mongodb: [%q]", mdir)
 	}
-	w("agent:")
-	w("  health_listen: %s", health)
-	w("notify:")
-	w("  channels:")
-	w("    team-slack:")
-	w("      type: slack")
-	w("      url: env:DEMO_SLACK_URL")
-	w("targets:")
-	w("  demo-pg:")
-	w("    engine: postgres")
-	w("    host: %s", pg.cfg.Host)
-	w("    port: %d", pg.cfg.Port)
-	w("    database: app")
-	w("    sslmode: disable")
-	w("    fast_checkpoint: true")
-	w("    credentials:")
-	w("      backup: {user: %s, password: env:DEMO_PG_BACKUP}", engine.BackupRole)
-	w("      replication: {user: %s, password: env:DEMO_PG_REPL}", engine.ReplicationRole)
-	w("      restore: {user: %s, password: env:DEMO_PG_RESTORE}", engine.RestoreRole)
-	w("  demo-mg:")
-	w("    engine: mongodb")
-	w("    uri: %q", mg.TargetURI)
-	w("    credentials:")
-	w("      backup: {user: %s, password: env:DEMO_MG_BACKUP}", engine.BackupRole)
-	w("      restore: {user: %s, password: env:DEMO_MG_RESTORE}", engine.RestoreRole)
-	return b.String()
+	if tools != "" {
+		out += "tools:\n" + tools
+	}
+	return out
+}
+
+// pgTargetConfig is the target demo-pg, reached at a host:port.
+func pgTargetConfig(addr string) string {
+	host, port, _ := net.SplitHostPort(addr)
+	return fmt.Sprintf(`  demo-pg:
+    engine: postgres
+    host: %s
+    port: %s
+    database: app
+    sslmode: disable
+    fast_checkpoint: true
+    credentials:
+      backup: {user: %s, password: env:DEMO_PG_BACKUP}
+      replication: {user: %s, password: env:DEMO_PG_REPL}
+      restore: {user: %s, password: env:DEMO_PG_RESTORE}
+`, host, port, engine.BackupRole, engine.ReplicationRole, engine.RestoreRole)
+}
+
+// mgTargetConfig is the target demo-mg, reached at a URI.
+func mgTargetConfig(uri string) string {
+	return fmt.Sprintf(`  demo-mg:
+    engine: mongodb
+    uri: %q
+    credentials:
+      backup: {user: %s, password: env:DEMO_MG_BACKUP}
+      restore: {user: %s, password: env:DEMO_MG_RESTORE}
+`, uri, engine.BackupRole, engine.RestoreRole)
 }

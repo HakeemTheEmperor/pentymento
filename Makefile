@@ -26,6 +26,9 @@ LICENSE_EXCEPTIONS ?= github.com/zeebo/blake3 github.com/kardianos/service
 # checked too.
 TAGS ?= integration
 
+# How long `make fuzz` runs each fuzz target.
+FUZZTIME ?= 10s
+
 # Extra flags for `make bench-micro`, such as -count=6 -benchtime=200ms.
 BENCHFLAGS ?=
 
@@ -47,7 +50,7 @@ BASE ?= origin/main
 # with it.
 RACE ?= $(if $(filter 1,$(shell $(GO) env CGO_ENABLED)),-race,)
 
-.PHONY: test test-integration bench bench-micro bench-setup bench-build bench-report benchstat lint brand leaktest commits messages licenses vulncheck gosec
+.PHONY: test test-integration fuzz bench bench-micro bench-setup bench-build bench-report benchstat lint brand leaktest commits messages licenses vulncheck gosec
 
 ## test: unit tests (no Docker needed)
 test:
@@ -58,6 +61,10 @@ test:
 ## and PENTYM_TEST_MONGODB.
 test-integration:
 	$(GO) test $(RACE) -tags integration -timeout 30m ./...
+
+## fuzz: run every fuzz target for FUZZTIME each
+fuzz:
+	$(GO) run ./internal/devtools/fuzzall -time $(FUZZTIME)
 
 ## bench-micro: microbenchmarks (chunker, chunk IDs, compression,
 ## encryption, packs), compared in CI with benchstat
