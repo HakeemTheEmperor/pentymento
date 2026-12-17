@@ -93,9 +93,16 @@ func TestMinIOConformance(t *testing.T) {
 }
 
 func TestMinIOMultipartAndReadAhead(t *testing.T) {
-	o := startMinIO(t)
+	testMultipartAndReadAhead(t, startMinIO(t), under)
+}
+
+// testMultipartAndReadAhead writes an object in several parts with a
+// conditional create, reads it back in blocks with read-ahead, and checks
+// that no multipart upload is left behind. newBackend returns a backend
+// for a fresh prefix of the bucket.
+func testMultipartAndReadAhead(t *testing.T, o Options, newBackend func(*testing.T, Options) *Backend) {
 	o.PartSize, o.ReadBlock, o.ReadAhead = minPartSize, 1<<20, 4
-	b := under(t, o)
+	b := newBackend(t, o)
 	ctx := context.Background()
 	data := make([]byte, 2*minPartSize+777)
 	_, _ = rand.Read(data)
@@ -117,11 +124,13 @@ func TestMinIOMultipartAndReadAhead(t *testing.T) {
 	if !bytes.Equal(got.Bytes(), data) {
 		t.Error("the multipart object reads back different")
 	}
-	uploads, err := b.client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{Bucket: aws.String(o.Bucket)})
+	uploads, err := b.client.ListMultipartUploads(ctx, &s3.ListMultipartUploadsInput{
+		Bucket: aws.String(o.Bucket), Prefix: aws.String(b.root),
+	})
 	if err != nil || len(uploads.Uploads) != 0 {
 		t.Errorf("multipart uploads left: %v, %v", uploads, err)
 	}
 	if !b.Capabilities().ConditionalCreate {
-		t.Error("MinIO's conditional create was refused")
+		t.Error("the storage refused conditional create")
 	}
 }
