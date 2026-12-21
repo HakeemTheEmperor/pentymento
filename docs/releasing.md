@@ -26,7 +26,8 @@ The release workflow runs, on the tagged commit:
 - the [PR pipeline](../.github/workflows/pr.yml), without the three jobs that compare a pull request with its base (commit messages, message IDs, benchmarks);
 - the [nightly pipeline](../.github/workflows/nightly.yml): the version matrix, chaos, fuzzing, the 3-hour soak and the golden repositories;
 - the conformance suite against real AWS S3 and Cloudflare R2;
-- service installs on Linux, macOS and Windows, the container image build and Kubernetes failover.
+- the [install pipeline](../.github/workflows/install.yml): the agent as a service on Linux, macOS and Windows, and Kubernetes failover. Pull requests that touch the service code or `deploy/` run it too, and it can be run by hand;
+- the container image build.
 
 A run takes about three and a half hours, most of it the soak. The AWS S3 test costs a few US cents per run; R2's free tier covers its test. Nothing on AWS or R2 runs on a schedule.
 

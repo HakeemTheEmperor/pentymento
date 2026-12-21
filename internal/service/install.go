@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -105,7 +106,7 @@ type Report struct {
 }
 
 // Install prepares the account, the config's ownership and the directories
-// the agent needs, then registers the service. It does not start it.
+// the agent needs, and registers the service. It does not start it.
 func (m *Manager) Install(ctx context.Context) (*Report, error) {
 	if !m.Sys.Elevated() {
 		return nil, ErrNotElevated
@@ -120,11 +121,25 @@ func (m *Manager) Install(ctx context.Context) (*Report, error) {
 	if created {
 		rep.Steps = append(rep.Steps, "created the "+s.User()+" user")
 	}
+	// Windows' virtual account NT SERVICE\pentym exists only once the
+	// service does, so there the service is registered before the account
+	// is given access, and removed again if that fails.
+	registerFirst := s.OS == "windows"
+	if registerFirst {
+		if err := m.svc.Install(); err != nil {
+			return rep, fmt.Errorf("register the service: %w", err)
+		}
+	}
 	if err := m.prepare(ctx, rep); err != nil {
+		if registerFirst {
+			_ = m.svc.Uninstall()
+		}
 		return rep, err
 	}
-	if err := m.svc.Install(); err != nil {
-		return rep, fmt.Errorf("register the service: %w", err)
+	if !registerFirst {
+		if err := m.svc.Install(); err != nil {
+			return rep, fmt.Errorf("register the service: %w", err)
+		}
 	}
 	for _, f := range Files(s) {
 		if f.Path != "" {
@@ -328,7 +343,14 @@ func (RealSystem) Exists(path string) bool {
 // user with mode.
 func (RealSystem) Own(path, user string, mode os.FileMode, dir bool) error {
 	if dir {
-		if err := os.MkdirAll(filepath.Clean(path), mode); err != nil {
+		// Parents it creates are open to all, as /usr/local/var/log
+		// usually is: with mode, the user could not reach path.
+		path = filepath.Clean(path)
+		// #nosec G301 -- the service user must traverse the parents.
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.Mkdir(path, mode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
 	}

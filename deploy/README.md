@@ -20,7 +20,7 @@ It reads its config from `/etc/pentym/config.yaml`, keeps `work_dir` under `/var
 | `secret.yaml` | An example of the Secret holding them; create the real one from your secret store |
 | `deployment.yaml` | Two replicas competing for the target's capture lease, `terminationGracePeriodSeconds: 45`, non-root with a read-only root filesystem, and probes on the health port, bound to the pod IP |
 
-Make one Deployment, ConfigMap and Secret per target. When the replica holding the lease stops, the other takes over: at once after a graceful stop, within about 2 minutes and 15 seconds after a crash. [`kubernetes/test/`](kubernetes/test) runs the same manifests in a kind cluster and kills the holder, in the release pipeline.
+Make one Deployment, ConfigMap and Secret per target. When the replica holding the lease stops, the other takes over: at once after a graceful stop, within about 2 minutes and 15 seconds after a crash. [`kubernetes-test/`](kubernetes-test) runs the same manifests in a kind cluster and kills the holder, in the [install pipeline](../.github/workflows/install.yml).
 
 ## Monitoring
 

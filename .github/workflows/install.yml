@@ -1,0 +1,170 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Toluwalase Akinyemi
+
+# Install pipeline: the agent installed, started, stopped and uninstalled
+# as a real service on Linux, macOS and Windows (Build Order C31), and
+# Kubernetes failover. It gates every release (release.yml calls it), and
+# runs on pull requests that touch what it tests, so a change that breaks
+# an install is found before a release is tagged.
+
+name: install
+
+on:
+  pull_request:
+    paths:
+      - "deploy/**"
+      - "internal/service/**"
+      - "internal/agent/**"
+      - "cmd/pentym/agent*.go"
+      - ".github/workflows/install.yml"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    # Build Order C31: the agent installs, starts, stops and uninstalls as a
+    # real service on each platform, against a local test repository.
+    name: service (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      # Git Bash would turn Windows options such as icacls' /grant into
+      # paths.
+      MSYS_NO_PATHCONV: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: build and place the binary
+        run: |
+          go build -o pentym-bin ./cmd/pentym
+          case "$RUNNER_OS" in
+            Linux)
+              sudo install -m 0755 pentym-bin /usr/local/bin/pentym
+              echo "PENTYM=sudo /usr/local/bin/pentym" >>"$GITHUB_ENV"
+              echo "CONFIG=/etc/pentym/config.yaml" >>"$GITHUB_ENV"
+              echo "REPO=/var/lib/pentym-ci-repo" >>"$GITHUB_ENV"
+              echo "SVCUSER=pentym" >>"$GITHUB_ENV" ;;
+            macOS)
+              sudo install -d /usr/local/bin
+              sudo install -m 0755 pentym-bin /usr/local/bin/pentym
+              echo "PENTYM=sudo /usr/local/bin/pentym" >>"$GITHUB_ENV"
+              echo "CONFIG=/usr/local/etc/pentym/config.yaml" >>"$GITHUB_ENV"
+              echo "REPO=/usr/local/var/pentym-ci-repo" >>"$GITHUB_ENV"
+              echo "SVCUSER=_pentym" >>"$GITHUB_ENV" ;;
+            Windows)
+              mkdir -p /c/pentym
+              cp pentym-bin /c/pentym/pentym.exe
+              echo "PENTYM=/c/pentym/pentym.exe" >>"$GITHUB_ENV"
+              echo "CONFIG=C:\\ProgramData\\pentym\\config.yaml" >>"$GITHUB_ENV"
+              echo "REPO=C:\\pentym-ci-repo" >>"$GITHUB_ENV" ;;
+          esac
+      - name: write the config and create a test repository
+        run: |
+          dir=$(dirname "$(cygpath -u "$CONFIG" 2>/dev/null || echo "$CONFIG")")
+          repo=$(echo "$REPO" | sed 's/\\/\\\\/g')
+          # The test repository is not encrypted, so the agent can read
+          # it, which agent.write_only (on by default) refuses.
+          printf 'repository:\n  path: "%s"\nagent:\n  write_only: false\n' "$repo" >config.yaml
+          if [ "$RUNNER_OS" = Windows ]; then
+            mkdir -p "$dir" "$(cygpath -u "$REPO")" && cp config.yaml "$dir/config.yaml"
+          else
+            sudo install -d "$dir" "$REPO" && sudo install -m 0600 config.yaml "$CONFIG"
+          fi
+          $PENTYM --config "$CONFIG" init --insecure-test-mode
+      - name: install
+        run: |
+          $PENTYM --config "$CONFIG" agent install
+          case "$RUNNER_OS" in
+            Linux|macOS) sudo chown -R "$SVCUSER" "$REPO" ;;
+            Windows) icacls "$REPO" /grant 'NT SERVICE\pentym:(OI)(CI)M' /T >/dev/null ;;
+          esac
+          $PENTYM --config "$CONFIG" agent install --print
+      - name: start, and wait for the agent's heartbeat
+        run: |
+          $PENTYM --config "$CONFIG" agent start
+          repo=$(cygpath -u "$REPO" 2>/dev/null || echo "$REPO")
+          for i in $(seq 60); do
+            if sudo_ls=$( (sudo ls -R "$repo/heartbeat" 2>/dev/null || ls -R "$repo/heartbeat" 2>/dev/null) | grep -c . ) && [ "$sudo_ls" -gt 1 ]; then
+              echo "heartbeat written"; exit 0
+            fi
+            sleep 2
+          done
+          echo "no heartbeat after 2 minutes"; exit 1
+      - name: the service manager reports it running
+        run: |
+          case "$RUNNER_OS" in
+            Linux) systemctl is-active pentym ;;
+            macOS) sudo launchctl print system/pentym | grep -q "state = running" ;;
+            Windows) sc query pentym | grep -q RUNNING ;;
+          esac
+      - name: stop gracefully
+        run: |
+          $PENTYM --config "$CONFIG" agent stop
+          repo=$(cygpath -u "$REPO" 2>/dev/null || echo "$REPO")
+          # The final heartbeat says stopped (the test repository is not
+          # encrypted, so heartbeats are plain JSON).
+          for i in $(seq 30); do
+            newest=$( (sudo find "$repo/heartbeat" -type f 2>/dev/null || find "$repo/heartbeat" -type f) | sort | tail -1)
+            if (sudo cat "$newest" 2>/dev/null || cat "$newest") | grep -q '"state":"stopped"'; then
+              echo "stopped gracefully"; exit 0
+            fi
+            sleep 2
+          done
+          echo "no stopped heartbeat"; exit 1
+      - name: uninstall
+        run: |
+          $PENTYM --config "$CONFIG" agent uninstall
+          case "$RUNNER_OS" in
+            Linux) ! test -e /etc/systemd/system/pentym.service ;;
+            macOS) ! test -e /Library/LaunchDaemons/pentym.plist ;;
+            Windows) ! sc query pentym >/dev/null 2>&1 ;;
+          esac
+      - name: logs
+        if: failure()
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo journalctl -u pentym --no-pager | tail -100 ;;
+            macOS)
+              # launchd's view of the job, then its own log: a job that
+              # never spawns writes no agent.log.
+              sudo launchctl print system/pentym || true
+              sudo ls -la /usr/local/var/log/pentym /usr/local/var/pentym || true
+              sudo log show --last 10m --style compact --predicate 'process == "launchd" AND eventMessage CONTAINS "pentym"' | tail -50 || true
+              sudo tail -100 /usr/local/var/log/pentym/agent.log || true ;;
+            Windows) wevtutil qe Application "/q:*[System[Provider[@Name='pentym']]]" /c:50 /rd:true /f:text ;;
+          esac
+
+  kubernetes:
+    # Build Order C31: two replicas of a target's Deployment fail over when
+    # the lease holder is killed.
+    name: kubernetes failover
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - name: build the image
+        run: docker buildx build -f deploy/docker/Dockerfile --platform linux/amd64 --load -t pentym:ci .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: pentym
+      - name: load the image
+        run: kind load docker-image pentym:ci --name pentym
+      - name: failover
+        run: bash deploy/kubernetes-test/failover.sh

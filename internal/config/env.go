@@ -4,6 +4,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -20,12 +21,18 @@ const envPrefix = "PENTYM_"
 // reservedEnv are PENTYM_ variables that are not config overrides.
 var reservedEnv = []string{EnvConfigPath, "PENTYM_TEST_"}
 
+// errNotOverride means a PENTYM_ variable names no top-level key, so it is
+// not an override but something else, such as a secret an env: reference
+// reads (env:PENTYM_AGENT_KEY): it is ignored.
+var errNotOverride = errors.New("not a config override")
+
 var unmarshalerType = reflect.TypeFor[yaml.Unmarshaler]()
 
 // applyEnv applies PENTYM_<KEY>__<KEY>… overrides from environ (as from
 // os.Environ) to the config tree. Names match keys case-insensitively, with
-// _ matching -. It returns the overridden key paths, mapped to the
-// variable that set each.
+// _ matching -. A variable whose first key matches nothing is not an
+// override; one that matches a key and then goes wrong is an error. It
+// returns the overridden key paths, mapped to the variable that set each.
 func applyEnv(root *yaml.Node, t reflect.Type, environ []string) (map[string]string, error) {
 	vars := append([]string(nil), environ...)
 	sort.Strings(vars)
@@ -36,6 +43,9 @@ func applyEnv(root *yaml.Node, t reflect.Type, environ []string) (map[string]str
 			continue
 		}
 		path, err := resolveEnvPath(root, t, strings.Split(name[len(envPrefix):], "__"))
+		if errors.Is(err, errNotOverride) {
+			continue
+		}
 		if err != nil {
 			return nil, &msg.Error{Code: msg.ExitConfig, Message: msg.Message{
 				Level: msg.LevelFailed, ID: IDInvalid,
@@ -89,6 +99,9 @@ func resolveEnvPath(root *yaml.Node, t reflect.Type, segs []string) ([]string, e
 					key, t = name, f.Type
 					break
 				}
+			}
+			if key == "" && len(path) == 0 {
+				return nil, errNotOverride
 			}
 			if key == "" {
 				return nil, fmt.Errorf("%s has no key matching %s", where, seg)

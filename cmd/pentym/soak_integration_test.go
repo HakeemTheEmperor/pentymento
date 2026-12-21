@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -108,7 +109,7 @@ func TestSoak(t *testing.T) {
 	// Undisturbed from here.
 	quiet := time.Now()
 	half := quiet.Add(end.Sub(quiet) / 2)
-	early, late := map[string]float64{}, map[string]float64{}
+	early, late := map[string][]float64{}, map[string][]float64{}
 	worst := 0.0
 	for time.Now().Before(end) {
 		time.Sleep(sampleEvery)
@@ -117,9 +118,9 @@ func TestSoak(t *testing.T) {
 		for _, name := range targets {
 			worst = max(worst, m[lagMetric(name)])
 		}
-		low := early
+		samples := early
 		if time.Now().After(half) {
-			low = late
+			samples = late
 		}
 		line := ""
 		for _, name := range []string{mGoroutines, mFDs, mHeap, mRSS} {
@@ -127,23 +128,29 @@ func TestSoak(t *testing.T) {
 			if !ok {
 				t.Fatalf("the agent does not report %s", name)
 			}
-			if was, ok := low[name]; !ok || v < was {
-				low[name] = v
-			}
+			samples[name] = append(samples[name], v)
 			line += fmt.Sprintf(" %s %.0f", name, v)
 		}
 		t.Logf("%s:%s", time.Since(start).Round(time.Second), line)
 	}
 	t.Logf("worst lag undisturbed: %.0f s", worst)
-	// Jobs come and go, so the lowest value of each half is the agent at
-	// rest. The slack is for what rest itself varies by.
+	// Jobs come and go, so the low end of each half is the agent at rest.
+	// It is the 10th percentile, not the lowest sample: the heap dips
+	// now and then, about 20 MB below its usual low of about 43 MB, and
+	// a dip in only one half made the lowest samples differ by 2x
+	// without any growth. The slack is for what rest itself varies by.
 	for _, c := range []struct {
 		name          string
 		factor, slack float64
 	}{{mGoroutines, 1, 5}, {mFDs, 1, 5}, {mHeap, 1.25, 8 << 20}, {mRSS, 1.25, 16 << 20}} {
-		t.Logf("%s at rest: %.0f, then %.0f", c.name, early[c.name], late[c.name])
-		if len(late) == 0 || late[c.name] > early[c.name]*c.factor+c.slack {
-			t.Errorf("%s grew from %.0f to %.0f", c.name, early[c.name], late[c.name])
+		if len(early[c.name]) == 0 || len(late[c.name]) == 0 {
+			t.Errorf("%s: no samples in one half of the undisturbed run", c.name)
+			continue
+		}
+		e, l := lowTenth(early[c.name]), lowTenth(late[c.name])
+		t.Logf("%s at rest: %.0f, then %.0f", c.name, e, l)
+		if l > e*c.factor+c.slack {
+			t.Errorf("%s grew from %.0f to %.0f", c.name, e, l)
 		}
 	}
 
@@ -162,6 +169,47 @@ func TestSoak(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Logf("the agent's log ends:\n%s", a.log.tail(30000))
+	}
+}
+
+// lowTenth is the 10th percentile of samples, which must not be empty:
+// the low end, without one unusual sample deciding it.
+func lowTenth(samples []float64) float64 {
+	s := slices.Sorted(slices.Values(samples))
+	return s[(len(s)-1)/10]
+}
+
+// TestLowTenth: v1.0.0-rc.1's soak, whose heap did not grow, failed the
+// lowest-sample check (20.3 MB, then 42.4 MB); the 10th percentile passes
+// it, and still fails a heap that grows by 30 MB.
+func TestLowTenth(t *testing.T) {
+	const mb = 1 << 20
+	steady := func(dip bool) []float64 {
+		var s []float64
+		for i := range 62 {
+			s = append(s, float64(43+i%20)*mb) // 43 to 62 MB
+		}
+		if dip {
+			s[30] = 20.3 * mb
+		}
+		return s
+	}
+	grew := func(s []float64) bool { return lowTenth(s) > lowTenth(steady(true))*1.25+8*mb }
+	if lowTenth(steady(true)) != lowTenth(steady(false)) {
+		t.Errorf("one dip moved the 10th percentile: %.0f, %.0f", lowTenth(steady(true)), lowTenth(steady(false)))
+	}
+	if grew(steady(false)) {
+		t.Error("a steady heap counted as growth")
+	}
+	leak := steady(false)
+	for i := range leak {
+		leak[i] += 30 * mb
+	}
+	if !grew(leak) {
+		t.Error("30 MB of growth was not caught")
+	}
+	if got := lowTenth([]float64{5}); got != 5 {
+		t.Errorf("one sample: %v", got)
 	}
 }
 

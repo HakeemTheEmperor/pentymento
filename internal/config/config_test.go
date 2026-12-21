@@ -272,6 +272,9 @@ targets:
 		"PENTYM_CONFIG=/elsewhere.yaml",
 		"PENTYM_TEST_POSTGRES=17",
 		"PATH=/usr/bin",
+		// Not overrides: no key is called prot or agent_key.
+		"PENTYM_PROT=1",
+		"PENTYM_AGENT_KEY=secret",
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +292,7 @@ func TestEnvOverrideErrors(t *testing.T) {
 		env  string
 		want string
 	}{
-		{"unknown key", "PENTYM_PROT=1", "the config has no key matching PROT"},
+		{"unknown key below a key", "PENTYM_NESTED__LEVL_NAME=x", "nested has no key matching LEVL_NAME"},
 		{"unknown target", "PENTYM_TARGETS__STAGING__ENGINE=postgres", "targets has no entry matching STAGING"},
 		{"below a value", "PENTYM_PORT__X=1", "port has no keys below it"},
 		{"not a value", "PENTYM_TARGETS=x", "targets is not a single value"},
@@ -310,6 +313,24 @@ func TestEnvOverrideErrors(t *testing.T) {
 		_, err := loadTest(t, dir, "PENTYM_TARGETS__A_B__ENGINE=postgres")
 		wantConfigError(t, err, IDInvalid, "matches several entries", "a-b", "a_b")
 	})
+}
+
+// TestSuggestedSecretNames: the secret names pentym suggests (init --help,
+// init --setup, deploy/kubernetes) are not read as overrides, so setting
+// them does not stop every command.
+func TestSuggestedSecretNames(t *testing.T) {
+	dir := files(t, map[string]string{"config.yaml": "repository:\n  key: env:PENTYM_AGENT_KEY\n"})
+	c, err := Load(filepath.Join(dir, "config.yaml"), []string{
+		"PENTYM_KEY=a", "PENTYM_AGENT_KEY=b", "PENTYM_BACKUP_PASSWORD=c", "PENTYM_REPL_PASSWORD=d",
+		"PENTYM_S3_KEY_ID=e", "PENTYM_S3_SECRET=f",
+		"PENTYM_AGENT__WRITE_ONLY=false",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Agent.IsWriteOnly() {
+		t.Errorf("the override beside them was not applied")
+	}
 }
 
 func TestPlaintextSecrets(t *testing.T) {

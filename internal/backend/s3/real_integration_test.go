@@ -53,8 +53,13 @@ func realStorage(t *testing.T, name string) Options {
 		}
 		t.Skipf("PENTYM_TEST_%s_BUCKET is not set", strings.ToUpper(name))
 	}
-	if o.Region == "" {
-		o.Region = "auto" // R2's region; AWS needs a real one
+	switch {
+	case o.Region == "" && o.Endpoint == "":
+		// AWS: without its region the client would try a host that does
+		// not exist.
+		t.Fatalf("PENTYM_TEST_%s_REGION is not set; AWS S3 needs the bucket's region", strings.ToUpper(name))
+	case o.Region == "":
+		o.Region = "auto" // R2's region
 	}
 	return o
 }

@@ -17,10 +17,10 @@ import (
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 )
 
-// readManifests decodes every document of a manifest file.
+// readManifests decodes every document of a manifest file under deploy/.
 func readManifests(t *testing.T, parts ...string) []map[string]any {
 	t.Helper()
-	f, err := os.Open(filepath.Join(append([]string{"..", "..", "deploy", "kubernetes"}, parts...)...))
+	f, err := os.Open(filepath.Join(append([]string{"..", "..", "deploy"}, parts...)...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func at(v any, path ...any) any {
 // 9.7: two replicas, 45 s to stop, non-root, the health port's probes on
 // the pod IP.
 func TestDeployment(t *testing.T) {
-	docs := readManifests(t, "deployment.yaml")
+	docs := readManifests(t, "kubernetes", "deployment.yaml")
 	if len(docs) != 1 {
 		t.Fatalf("%d documents", len(docs))
 	}
@@ -101,8 +101,8 @@ func TestManifestConfigs(t *testing.T) {
 		// macOS pentym reads as absolute.
 		linuxPaths bool
 	}{
-		{"example", []string{"configmap.yaml"}, []string{"secret.yaml"}, false},
-		{"failover test", []string{"test", "config-patch.yaml"}, []string{"test", "secret-patch.yaml"}, true},
+		{"example", []string{"kubernetes", "configmap.yaml"}, []string{"kubernetes", "secret.yaml"}, false},
+		{"failover test", []string{"kubernetes-test", "config-patch.yaml"}, []string{"kubernetes-test", "secret-patch.yaml"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.linuxPaths && runtime.GOOS == "windows" {
@@ -132,13 +132,15 @@ func TestManifestConfigs(t *testing.T) {
 // TestFailoverOverlay: the kind overlay uses the locally built image and a
 // shared repository.
 func TestFailoverOverlay(t *testing.T) {
-	d := readManifests(t, "test", "deployment-patch.yaml")[0]
+	d := readManifests(t, "kubernetes-test", "deployment-patch.yaml")[0]
 	c := at(d, "spec", "template", "spec", "containers", 0)
 	if at(c, "image") != "pentym:ci" || at(c, "imagePullPolicy") != "Never" || at(c, "volumeMounts", 0, "mountPath") != "/repo" {
 		t.Errorf("deployment patch: %v", c)
 	}
-	k := readManifests(t, "test", "kustomization.yaml")[0]
-	if at(k, "resources", 0) != "../" {
+	// A sibling of the example, not inside it: kustomize refuses an
+	// overlay inside the directory it builds on.
+	k := readManifests(t, "kubernetes-test", "kustomization.yaml")[0]
+	if at(k, "resources", 0) != "../kubernetes" {
 		t.Errorf("the overlay does not build on the example: %v", k)
 	}
 }
