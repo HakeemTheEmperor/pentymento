@@ -288,7 +288,7 @@ PENTYM_TARGETS__PROD_PG__ENGINE=postgres
 
 - Names match keys regardless of case, and `_` matches `-`, so `PROD_PG` matches the target `prod-pg`.
 - A target must already exist in the file to be overridden.
-- A variable that matches no key, or matches two, is an error.
+- A variable whose first part matches no top-level key is not an override and is ignored, so secrets read through `env:` can be named `PENTYM_…` too, such as `PENTYM_AGENT_KEY`; a misspelt top-level key is ignored the same way. Below a matching key, a part that matches nothing, or matches two entries, is an error.
 - `PENTYM_CONFIG` and variables starting `PENTYM_TEST_` are not overrides.
 
 ## Secrets
