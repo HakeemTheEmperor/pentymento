@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -342,7 +343,14 @@ func (RealSystem) Exists(path string) bool {
 // user with mode.
 func (RealSystem) Own(path, user string, mode os.FileMode, dir bool) error {
 	if dir {
-		if err := os.MkdirAll(filepath.Clean(path), mode); err != nil {
+		// Parents it creates are open to all, as /usr/local/var/log
+		// usually is: with mode, the user could not reach path.
+		path = filepath.Clean(path)
+		// #nosec G301 -- the service user must traverse the parents.
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return err
+		}
+		if err := os.Mkdir(path, mode); err != nil && !errors.Is(err, fs.ErrExist) {
 			return err
 		}
 	}
