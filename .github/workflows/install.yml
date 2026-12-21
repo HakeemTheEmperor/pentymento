@@ -38,6 +38,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    env:
+      # Git Bash would turn Windows options such as icacls' /grant into
+      # paths.
+      MSYS_NO_PATHCONV: "1"
     defaults:
       run:
         shell: bash
