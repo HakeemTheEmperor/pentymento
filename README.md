@@ -35,10 +35,36 @@ The table comes back as it was just before the drop, beside the live database, a
 
 Backups go to a local directory or any S3-compatible bucket: AWS S3, Cloudflare R2, Backblaze B2, Wasabi or MinIO.
 
+## Install
+
+| Where | Command |
+| --- | --- |
+| macOS and Linux, with Homebrew | `brew install hakeemtheemperor/tap/pentym` |
+| Windows, with Scoop | `scoop bucket add hakeemtheemperor https://github.com/HakeemTheEmperor/scoop-bucket` then `scoop install pentym` |
+| Containers | `docker pull ghcr.io/hakeemtheemperor/pentymento:1` |
+| With Go 1.26 or later | `go install github.com/HakeemTheEmperor/pentymento/cmd/pentym@latest` |
+| By hand | An archive for Linux, macOS or Windows, on amd64 or arm64, from the [latest release](https://github.com/HakeemTheEmperor/pentymento/releases/latest) |
+
+`pentym --version` prints the version and the commit it was built from. MongoDB snapshots also need `mongodump`, and restores and verification start a side instance of the backup's version, from Docker or the database's own server binaries; `pentym doctor` says what is missing.
+
+### Verify a download
+
+Every release is built and signed by this repository's release workflow, with no key to leak (Sigstore keyless). For a downloaded archive of `v1.0.0`:
+
+```sh
+cosign verify-blob \
+  --bundle checksums.txt.sigstore.json \
+  --certificate-identity "https://github.com/HakeemTheEmperor/pentymento/.github/workflows/release.yml@refs/tags/v1.0.0" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  checksums.txt
+sha256sum --ignore-missing -c checksums.txt
+```
+
+or, with the GitHub CLI, `gh attestation verify pentym_1.0.0_linux_amd64.tar.gz --repo HakeemTheEmperor/pentymento`. The image is signed the same way; [Verify a release](docs/releasing.md#verify-a-release) has its commands. The binaries are not signed by Apple or Microsoft: the Homebrew cask lets macOS run `pentym`, but a binary downloaded by hand needs `xattr -d com.apple.quarantine pentym`, and Windows SmartScreen may warn about `pentym.exe`.
+
 ## Quick start
 
 ```sh
-go install github.com/HakeemTheEmperor/pentymento/cmd/pentym@latest
 sudo pentym init                  # asks a few questions, writes the config, creates the encrypted repository
 sudo pentym doctor                # checks roles, tools, TLS and storage
 sudo pentym backup main-pg        # a first snapshot
@@ -78,7 +104,7 @@ In painting, a *pentimento* is a trace of an earlier version showing through —
 
 ## Status
 
-Pentymento is working toward v1.0, which is not tagged yet: until then, commands and configuration may still change. Release binaries, Homebrew and Scoop packages and the container image come with v1.0.
+Pentymento 1.0 is the first stable release. From 1.0 on, commands, flags, configuration keys, exit codes, `--json` output and the repository format change incompatibly only in a new major version, and every later 1.x release reads the repositories 1.0 writes: a golden repository written by 1.0 checks it on every pull request. What changed in each version is in the [changelog](CHANGELOG.md).
 
 ## Contributing, security and licence
 

@@ -747,69 +747,69 @@ v1 is delivered in seven milestones and is done only when every item of the chec
 
 **Postgres (16, 17, 18)**
 
-- [ ] `init` creates an encrypted repository with at least two key slots (or a paper key) and an agent slot
-- [ ] Native `BASE_BACKUP` streams into the chunk store with constant memory; `pg_basebackup` fallback works
-- [ ] The agent streams WAL through a physical slot, survives `kill -9`, resumes without gaps and reports gaps it cannot fill
-- [ ] Commit scanning and the catalog timeline classify DROP TABLE, DROP DATABASE and TRUNCATE correctly; rewrites are not reported as drops
-- [ ] `restore --at`, `--xid`, `--before-event` into a side instance, then extraction under a safe name; `--mode=rewind` works when chosen
-- [ ] Slot-lag monitoring, warnings and critical alerts work
+- [x] `init` creates an encrypted repository with at least two key slots (or a paper key) and an agent slot
+- [x] Native `BASE_BACKUP` streams into the chunk store with constant memory; `pg_basebackup` fallback works
+- [x] The agent streams WAL through a physical slot, survives `kill -9`, resumes without gaps and reports gaps it cannot fill
+- [x] Commit scanning and the catalog timeline classify DROP TABLE, DROP DATABASE and TRUNCATE correctly; rewrites are not reported as drops
+- [x] `restore --at`, `--xid`, `--before-event` into a side instance, then extraction under a safe name; `--mode=rewind` works when chosen
+- [x] Slot-lag monitoring, warnings and critical alerts work
 
 **MongoDB (7.0, 8.0, 9.0, replica sets)**
 
-- [ ] `mongodump --oplog` snapshots into the chunk store
-- [ ] The agent tails the oplog, survives `kill -9` and detects rollover gaps
-- [ ] Events: drop, dropDatabase, rename, bulk delete
-- [ ] `restore --at`, `--before-event` into a side instance (`--oplogReplay --oplogLimit`), then collection extraction under a safe name
+- [x] `mongodump --oplog` snapshots into the chunk store
+- [x] The agent tails the oplog, survives `kill -9` and detects rollover gaps
+- [x] Events: drop, dropDatabase, rename, bulk delete
+- [x] `restore --at`, `--before-event` into a side instance (`--oplogReplay --oplogLimit`), then collection extraction under a safe name
 
 **Shared**
 
-- [ ] Local and S3-compatible backends with conditional-create detection and fallback
-- [ ] Hybrid storage, zstd, write-only encryption
-- [ ] Locks, leases, two-agent failover, `catch-up`
-- [ ] Scheduler (no overlaps, missed runs, jitter, dead-man's switch), retention with anchors and safety rules, two-phase prune
-- [ ] `verify` (quick, standard, deep), `check`, `doctor` including the over-privilege check
-- [ ] Notifications: HMAC-signed webhook, Slack, heartbeat pings, deduplication and resolved messages
-- [ ] Observability: JSON logs, Prometheus metrics, journal, `history`, `debug bundle`
-- [ ] `agent install` on Linux, macOS and Windows; container image; example Kubernetes manifests
-- [ ] Control socket: `status --live`, `agent reload`, `backup --now`
-- [ ] Secret providers `env:`, `file:`, `keychain:`, `cmd:`; no secrets on command lines or in logs
-- [ ] `--json` and stable exit codes on every command
+- [x] Local and S3-compatible backends with conditional-create detection and fallback
+- [x] Hybrid storage, zstd, write-only encryption
+- [x] Locks, leases, two-agent failover, `catch-up`
+- [x] Scheduler (no overlaps, missed runs, jitter, dead-man's switch), retention with anchors and safety rules, two-phase prune
+- [x] `verify` (quick, standard, deep), `check`, `doctor` including the over-privilege check
+- [x] Notifications: HMAC-signed webhook, Slack, heartbeat pings, deduplication and resolved messages
+- [x] Observability: JSON logs, Prometheus metrics, journal, `history`, `debug bundle`
+- [x] `agent install` on Linux, macOS and Windows; container image; example Kubernetes manifests
+- [x] Control socket: `status --live`, `agent reload`, `backup --now`
+- [x] Secret providers `env:`, `file:`, `keychain:`, `cmd:`; no secrets on command lines or in logs
+- [x] `--json` and stable exit codes on every command
 
 **Quality gates**
 
-- [ ] All testing layers green across PR, nightly and release pipelines
+- [x] All testing layers green across PR, nightly and release pipelines
 - [ ] Model-based repository tests and kill tests green nightly for two consecutive weeks
-- [ ] Secret-leak test, `govulncheck`, `gosec` and the license check pass
-- [ ] A v1.0 golden repository committed for future compatibility tests
+- [x] Secret-leak test, `govulncheck`, `gosec` and the license check pass
+- [x] A v1.0 golden repository committed for future compatibility tests
 - [ ] No known bug in the categories data loss, silent gap or false "verified"
 
 **Documentation**
 
 - [ ] README with pitch, quick start under five minutes, demo GIF and "By the numbers"
-- [ ] `docs/architecture.md`, `docs/repository-format.md`, `docs/crypto.md`, operations guide
-- [ ] `--help` with examples on every command
-- [ ] `SECURITY.md`, `CONTRIBUTING.md` (DCO), `LICENSE` and `NOTICE`
+- [x] `docs/architecture.md`, `docs/repository-format.md`, `docs/crypto.md`, operations guide
+- [x] `--help` with examples on every command
+- [x] `SECURITY.md`, `CONTRIBUTING.md` (DCO), `LICENSE` and `NOTICE`
 
 **Benchmarks**
 
-- [ ] Five headline metrics measured on documented hardware (one run each for v1, decision 22), published with raw data
-- [ ] Baseline comparison done; reference comparisons published with their configs
-- [ ] `make bench` reproduces the numbers
+- [x] Five headline metrics measured on documented hardware (one run each for v1, decision 22), published with raw data
+- [x] Baseline comparison done; reference comparisons published with their configs
+- [x] `make bench` reproduces the numbers
 
 **The demo (automated test and recorded video)**
 
 - [ ] `pentym init`, `agent install`, pgbench load plus a MongoDB load generator
-- [ ] Act 1: `DROP TABLE pgbench_accounts`; the Slack alert arrives with the recovery command; `restore --before-event` brings it back while later writes to other tables are untouched
-- [ ] Act 2: `db.orders.drop()`; same flow, same commands
+- [x] Act 1: `DROP TABLE pgbench_accounts`; the Slack alert arrives with the recovery command; `restore --before-event` brings it back while later writes to other tables are untouched
+- [x] Act 2: `db.orders.drop()`; same flow, same commands
 - [ ] `status` shows the recovery windows; `verify --level standard` passes; headline numbers shown at the end
 
 **Release**
 
-- [ ] Signed binaries for Linux, macOS and Windows (amd64 and arm64) via GoReleaser, with checksums
-- [ ] Multi-architecture container image
+- [x] Signed binaries for Linux, macOS and Windows (amd64 and arm64) via GoReleaser, with checksums
+- [x] Multi-architecture container image
 - [ ] `go install`, a Homebrew tap and a Scoop bucket
 - [ ] Tagged `v1.0.0` with a changelog
-- [ ] A launch write-up on the design
+- [x] A launch write-up on the design
 
 ### 11.3 Explicitly out of scope for v1
 
