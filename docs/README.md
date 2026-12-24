@@ -41,6 +41,7 @@ The [operations guide](how-to/README.md):
 - [Crypto design and threat model](crypto.md): write-only agents, key slots, what is and is not hidden
 - [Repository format](repository-format.md): every object pentym stores, specified so others can read it
 - [Database tools](tools.md): how pentym runs `pg_dump`, `mongodump` and friends safely
+- [Undo the DROP: the design of Pentymento 1.0](launch.md): the launch write-up, with the benchmark results and the limits
 
 ## Project
 

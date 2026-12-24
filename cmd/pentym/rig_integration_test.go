@@ -161,6 +161,17 @@ func (r *rig) status(t *testing.T) []targetStatusReport {
 	return rep.Targets
 }
 
+// restore runs pentym restore with --json and returns its report.
+func (r *rig) restore(t *testing.T, args ...string) restoreReport {
+	t.Helper()
+	var rep restoreReport
+	out := r.must(t, append([]string{"--json", "restore"}, args...)...)
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatalf("restore --json: %v\n%s", err, out)
+	}
+	return rep
+}
+
 // noGaps checks that every target's captured log is unbroken.
 func (r *rig) noGaps(t *testing.T) {
 	t.Helper()
@@ -364,11 +375,12 @@ func (r *rig) markRestorePoint(t *testing.T, pg *demoPG, events *mongo.Collectio
 }
 
 // restoreAndCompare restores the load's table and collection to the
-// point, and checks that every row and document is there.
+// point, and checks that every row and document is there, and that the
+// --json report says so too.
 func (r *rig) restoreAndCompare(t *testing.T, p restorePoint, pg *demoPG, events *mongo.Collection) {
 	t.Helper()
 	ctx := t.Context()
-	r.must(t, "restore", "demo-pg", "--lsn", p.lsn, "--table", "pgbench_history")
+	pgRep := r.restore(t, "demo-pg", "--lsn", p.lsn, "--table", "pgbench_history")
 	name, err := pg.sql(ctx, "app", `SELECT relname FROM pg_class WHERE relkind = 'r' AND relname LIKE 'pgbench\_history\_recovered\_%'`)
 	if err != nil || name == "" {
 		t.Fatalf("the restored table: %q, %v", name, err)
@@ -376,7 +388,10 @@ func (r *rig) restoreAndCompare(t *testing.T, p restorePoint, pg *demoPG, events
 	if rows, err := pg.sql(ctx, "app", "SELECT count(*) FROM "+name); err != nil || rows != p.rows {
 		t.Errorf("%s holds %s rows, %v; the original held %s", name, rows, err, p.rows)
 	}
-	r.must(t, "restore", "demo-mg", "--at", p.at.Format(time.RFC3339), "--collection", "shop.events")
+	if len(pgRep.Tables) != 1 || pgRep.Tables[0].Name != name || strconv.FormatInt(pgRep.Tables[0].Rows, 10) != p.rows {
+		t.Errorf("restore --json reports %+v; want %s with %s rows", pgRep.Tables, name, p.rows)
+	}
+	mgRep := r.restore(t, "demo-mg", "--at", p.at.Format(time.RFC3339), "--collection", "shop.events")
 	db := events.Database()
 	names, err := db.ListCollectionNames(ctx, bson.D{{Key: "name", Value: bson.D{{Key: "$regex", Value: "^events_recovered_"}}}})
 	if err != nil || len(names) != 1 {
@@ -384,6 +399,9 @@ func (r *rig) restoreAndCompare(t *testing.T, p restorePoint, pg *demoPG, events
 	}
 	if docs, err := db.Collection(names[0]).CountDocuments(ctx, bson.D{}); err != nil || docs != p.docs {
 		t.Errorf("%s holds %d documents, %v; the original held %d", names[0], docs, err, p.docs)
+	}
+	if want := db.Name() + "." + names[0]; len(mgRep.Collections) != 1 || mgRep.Collections[0].Name != want || mgRep.Collections[0].Documents != p.docs {
+		t.Errorf("restore --json reports %+v; want %s with %d documents", mgRep.Collections, want, p.docs)
 	}
 	t.Logf("restored all %s rows and %d documents", p.rows, p.docs)
 }

@@ -84,11 +84,31 @@ func TestDeployment(t *testing.T) {
 		"health env":     {at(c, "env", 1, "name"), "PENTYM_AGENT__HEALTH_LISTEN"},
 		"health address": {at(c, "env", 1, "value"), "$(POD_IP):9187"},
 		"max surge":      {at(d, "spec", "strategy", "rollingUpdate", "maxSurge"), 0},
+		"image":          {at(c, "image"), releasedImage(t) + ":1"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("%s = %v, want %v", name, tc.got, tc.want)
 		}
 	}
+}
+
+// releasedImage is the image the release workflow publishes, so the
+// example cannot name one that does not exist.
+func releasedImage(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wf map[string]any
+	if err := yaml.Unmarshal(b, &wf); err != nil {
+		t.Fatal(err)
+	}
+	image, ok := at(wf, "jobs", "publish", "env", "IMAGE").(string)
+	if !ok || image == "" {
+		t.Fatal("release.yml: jobs.publish.env.IMAGE not found")
+	}
+	return image
 }
 
 // TestManifestConfigs: the configs in the ConfigMaps are valid pentym
