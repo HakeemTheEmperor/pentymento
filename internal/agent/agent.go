@@ -308,8 +308,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.metricsLoop(runCtx, metricsDone)
 	a.checkSlots(runCtx)
 	go func() { defer close(notifyDone); a.o.Notifier.Run(runCtx) }()
-	a.ready.Store(true)
+	// Logged before the agent reports ready, so whoever waits for ready
+	// finds the line.
 	a.log.Info("agent started", "agent_id", a.id, "host", a.o.Host, "targets", n)
+	a.ready.Store(true)
 
 	<-ctx.Done()
 	a.ready.Store(false)
