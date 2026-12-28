@@ -310,11 +310,28 @@ func TestSecretLeakDockerRun(t *testing.T) {
 // docker exec with the password only on mongosh's stdin.
 func TestSecretLeakDockerRunMongo(t *testing.T) {
 	env, log := newFakeDocker(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	// Nothing listens on the fake port, so the login after creating the
-	// user fails, and Start gives up when the context ends.
-	if _, err := NewDocker(env).Start(ctx, Spec{Engine: MongoDB, Version: "8.0", DataDir: t.TempDir(), RunID: "run1"}); err == nil {
+	// Nothing listens on the fake port, so no login succeeds and Start
+	// keeps trying: end it once the user was created, not after a fixed
+	// time, which a slow runner (the race detector) can use up before.
+	done := make(chan struct{})
+	go func() {
+		defer cancel()
+		for {
+			if b, _ := os.ReadFile(log); strings.Contains(string(b), "STDIN\x1f") { // #nosec G304 -- test file
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}()
+	_, err := NewDocker(env).Start(ctx, Spec{Engine: MongoDB, Version: "8.0", DataDir: t.TempDir(), RunID: "run1"})
+	close(done)
+	if err == nil {
 		t.Fatal("Start succeeded without a server")
 	}
 	calls := dockerLog(t, log)
