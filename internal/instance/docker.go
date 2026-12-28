@@ -6,8 +6,10 @@ package instance
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"runtime"
@@ -102,9 +104,10 @@ func (i *dockerInstance) LastOutput(ctx context.Context) string {
 	return strings.TrimSpace(out.String() + "\n" + strings.Join(lines, "\n"))
 }
 
-// Start runs a container over spec.DataDir. An empty data directory is
-// initialized by the image with a random superuser password, passed in an
-// owner-only --env-file so it never appears on a command line. The port is
+// Start runs a container over spec.DataDir. An empty data directory gets
+// a superuser with a random password that never appears on a command
+// line: the Postgres image creates it from an owner-only --env-file, and
+// for MongoDB pentym creates it once mongod is up. The port is
 // published on 127.0.0.1 only. On Linux the container runs as pentym's
 // user, so the data files stay pentym's.
 func (d *Docker) Start(ctx context.Context, spec Spec) (Instance, error) {
@@ -135,7 +138,9 @@ func (d *Docker) Start(ctx context.Context, spec Spec) (Instance, error) {
 	var files []*toolrun.SecretFile
 	if empty {
 		inst.conn.Password = newPassword()
-		envFile, err := toolrun.WriteSecretFile(d.env.Runner.SecretDir, ".env", initEnv(spec.Engine, inst.conn.Password))
+	}
+	if empty && spec.Engine == Postgres {
+		envFile, err := toolrun.WriteSecretFile(d.env.Runner.SecretDir, ".env", initEnv(inst.conn.Password))
 		if err != nil {
 			return nil, err
 		}
@@ -146,6 +151,14 @@ func (d *Docker) Start(ctx context.Context, spec Spec) (Instance, error) {
 		args = append(args, "--env", "PGDATA="+eng.dataPath)
 	}
 	args = append(args, eng.image+":"+spec.Version)
+	if empty && spec.Engine == MongoDB {
+		// Not the image's MONGO_INITDB_ROOT_* variables: with them its
+		// entrypoint starts mongod to create the user, stops it and
+		// starts it again, and the second start can fail with "Address
+		// already in use" (exit code 48). One mongod, with
+		// authentication on, and the user created after it is up.
+		args = append(args, "--auth", "--bind_ip_all")
+	}
 	fail := func(err error) (Instance, error) {
 		_ = inst.Stop(context.WithoutCancel(ctx))
 		return nil, fmt.Errorf("docker %s %s: %w", spec.Engine, spec.Version, err)
@@ -168,23 +181,60 @@ func (d *Docker) Start(ctx context.Context, spec Spec) (Instance, error) {
 	if !empty {
 		return inst, nil // access is the engine's to arrange
 	}
+	if spec.Engine == MongoDB {
+		if err := inst.createMongoUser(ctx); err != nil {
+			return fail(fmt.Errorf("%w; see docker logs %s", err, inst.name))
+		}
+	}
 	if err := awaitReady(ctx, spec, inst.conn); err != nil {
 		return fail(fmt.Errorf("%w; see docker logs %s", err, inst.name))
 	}
 	return inst, nil
 }
 
-// initEnv is the --env-file content that makes the image create the
-// superuser.
-func initEnv(engine string, pw secrets.Secret) secrets.Secret {
-	var b []byte
-	if engine == Postgres {
-		b = append(b, "POSTGRES_USER="+superuser+"\nPOSTGRES_PASSWORD="...)
-	} else {
-		b = append(b, "MONGO_INITDB_ROOT_USERNAME="+superuser+"\nMONGO_INITDB_ROOT_PASSWORD="...)
-	}
+// initEnv is the --env-file content that makes the Postgres image create
+// the superuser.
+func initEnv(pw secrets.Secret) secrets.Secret {
+	b := append([]byte(nil), "POSTGRES_USER="+superuser+"\nPOSTGRES_PASSWORD="...)
 	b = append(b, pw.Expose()...)
 	b = append(b, '\n')
+	s := secrets.New(b)
+	clear(b)
+	return s
+}
+
+// createMongoUser creates the superuser through the localhost exception,
+// from mongosh inside the container: a connection through the published
+// port does not come from localhost. The script, with the password, goes
+// on mongosh's stdin, never on a command line. mongosh reading stdin does
+// not report a failed command in its exit code, so only the login after
+// it proves the user exists. Once it exists, createUser fails and the
+// login succeeds, so a retry after a lost reply succeeds too.
+func (i *dockerInstance) createMongoUser(ctx context.Context) error {
+	bin, err := i.d.env.lookPath(exe("docker"))
+	if err != nil {
+		return errors.New("the docker command is not on PATH")
+	}
+	return waitFor(ctx, readyTimeout, func(ctx context.Context) error {
+		script := mongoUserScript(i.conn.Password)
+		defer script.Clear()
+		err := i.d.env.Runner.Run(ctx, &toolrun.Cmd{Tool: "docker", Path: bin, RunID: i.spec.RunID,
+			Args:  []string{"exec", "--interactive", i.name, "mongosh", "--quiet", "--norc"},
+			Stdin: bytes.NewReader(script.Expose()), Stdout: io.Discard})
+		if _, lerr := mongoVersion(ctx, i.conn); lerr != nil {
+			return secrets.ScrubError(errors.Join(err, lerr), i.conn.Password)
+		}
+		return nil
+	})
+}
+
+// mongoUserScript is the mongosh script that creates the superuser.
+func mongoUserScript(pw secrets.Secret) secrets.Secret {
+	quoted, _ := json.Marshal(string(pw.Expose())) // a string always marshals
+	b := append([]byte(nil), `db.getSiblingDB("admin").createUser({user: "`+superuser+`", pwd: `...)
+	b = append(b, quoted...)
+	b = append(b, `, roles: ["root"]})`+"\n"...)
+	clear(quoted)
 	s := secrets.New(b)
 	clear(b)
 	return s

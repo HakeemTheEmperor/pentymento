@@ -19,6 +19,7 @@ import (
 
 	"github.com/HakeemTheEmperor/pentymento/internal/config"
 	"github.com/HakeemTheEmperor/pentymento/internal/msg"
+	"github.com/HakeemTheEmperor/pentymento/internal/secrets"
 	"github.com/HakeemTheEmperor/pentymento/internal/toolrun"
 )
 
@@ -59,6 +60,10 @@ func fakeMain() {
 				_, _ = fmt.Fprintln(f, "ENVFILE\x1f"+strings.ReplaceAll(string(b), "\n", "\x1e"))
 			}
 		}
+	}
+	if args[0] == "exec" {
+		b, _ := io.ReadAll(os.Stdin)
+		_, _ = fmt.Fprintln(f, "STDIN\x1f"+strings.ReplaceAll(string(b), "\n", "\x1e"))
 	}
 	_ = f.Close()
 	switch args[0] {
@@ -296,6 +301,66 @@ func TestSecretLeakDockerRun(t *testing.T) {
 	last := calls[len(calls)-1]
 	if last[0] != "rm" || last[len(last)-1] != "pentym-run1-postgres" || calls[len(calls)-2][0] != "stop" {
 		t.Errorf("not stopped and removed after the failure: %v", calls[len(calls)-2:])
+	}
+}
+
+// TestSecretLeakDockerRunMongo checks a MongoDB container: started with
+// authentication and none of the image's MONGO_INITDB_* variables, whose
+// entrypoint would start mongod twice, and the superuser created through
+// docker exec with the password only on mongosh's stdin.
+func TestSecretLeakDockerRunMongo(t *testing.T) {
+	env, log := newFakeDocker(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	// Nothing listens on the fake port, so the login after creating the
+	// user fails, and Start gives up when the context ends.
+	if _, err := NewDocker(env).Start(ctx, Spec{Engine: MongoDB, Version: "8.0", DataDir: t.TempDir(), RunID: "run1"}); err == nil {
+		t.Fatal("Start succeeded without a server")
+	}
+	calls := dockerLog(t, log)
+	var run, exec []string
+	var script string
+	for _, c := range calls {
+		switch c[0] {
+		case "run":
+			run = c
+		case "exec":
+			exec = c
+		case "STDIN":
+			script = strings.ReplaceAll(c[1], "\x1e", "\n")
+		case "ENVFILE":
+			t.Errorf("an env file for MongoDB: %q", c[1])
+		}
+	}
+	joined := strings.Join(run, " ")
+	if !strings.HasSuffix(joined, "mongo:8.0 --auth --bind_ip_all") || strings.Contains(joined, "MONGO_INITDB") {
+		t.Errorf("docker run = %s", joined)
+	}
+	if strings.Join(exec, " ") != "exec --interactive pentym-run1-mongodb mongosh --quiet --norc" {
+		t.Errorf("docker exec = %v", exec)
+	}
+	const prefix = `db.getSiblingDB("admin").createUser({user: "pentym", pwd: "`
+	pw, _, ok := strings.Cut(strings.TrimPrefix(script, prefix), `"`)
+	if !strings.HasPrefix(script, prefix) || !ok || len(pw) < 30 {
+		t.Fatalf("mongosh script = %q", script)
+	}
+	for _, c := range calls {
+		if c[0] != "STDIN" && strings.Contains(strings.Join(c, " "), pw) {
+			t.Errorf("the password is on a docker command line: %v", c)
+		}
+	}
+	if last := calls[len(calls)-1]; last[0] != "rm" || last[len(last)-1] != "pentym-run1-mongodb" {
+		t.Errorf("not removed after the failure: %v", last)
+	}
+}
+
+// TestMongoUserScript: the password is quoted as a JavaScript string,
+// whatever it holds.
+func TestMongoUserScript(t *testing.T) {
+	got := string(mongoUserScript(secrets.New([]byte(`a"b\c` + "\n"))).Expose())
+	want := `db.getSiblingDB("admin").createUser({user: "pentym", pwd: "a\"b\\c\n", roles: ["root"]})` + "\n"
+	if got != want {
+		t.Errorf("script = %q, want %q", got, want)
 	}
 }
 

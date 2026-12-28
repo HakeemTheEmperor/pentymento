@@ -89,6 +89,36 @@ func TestMongoDBSmoke(t *testing.T) {
 				t.Fatalf("mongo:%s replica set = %q, writable primary = %v; want %q, true",
 					version, hello.SetName, hello.IsWritablePrimary, mg.ReplicaSet)
 			}
+			anonymousRefused(ctx, t, mg)
 		})
+		t.Run("mongodb-"+version+"-standalone", func(t *testing.T) {
+			t.Parallel()
+			mg := StartMongoDBStandalone(t, version)
+			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+			defer cancel()
+			client, err := mongo.Connect(options.Client().ApplyURI(mg.URI))
+			if err != nil {
+				t.Fatalf("connect to mongo:%s: %v", version, err)
+			}
+			defer func() { _ = client.Disconnect(context.Background()) }()
+			if _, err := client.Database("local").Collection("startup_log").CountDocuments(ctx, bson.D{}); err != nil {
+				t.Fatalf("mongo:%s as root: %v", version, err)
+			}
+			anonymousRefused(ctx, t, mg)
+		})
+	}
+}
+
+// anonymousRefused checks that authentication is on: a client without
+// credentials reads nothing.
+func anonymousRefused(ctx context.Context, t *testing.T, mg *MongoDB) {
+	t.Helper()
+	client, err := mongo.Connect(options.Client().ApplyURI(mg.TargetURI))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Disconnect(context.Background()) }()
+	if _, err := client.Database("local").Collection("startup_log").CountDocuments(ctx, bson.D{}); err == nil {
+		t.Errorf("mongo:%s: a client without credentials read local.startup_log", mg.Version)
 	}
 }
