@@ -266,9 +266,9 @@ func startReplicaSet(t testing.TB, version string, opts ...testcontainers.Contai
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	password := randomPassword(t)
-	opts = append([]testcontainers.ContainerCustomizer{tcmongodb.WithReplicaSet(replicaSetName),
-		tcmongodb.WithUsername("root"), tcmongodb.WithPassword(password)}, opts...)
+	// A keyfile turns authentication on; with no user given, the module
+	// initiates the replica set through the localhost exception.
+	opts = append([]testcontainers.ContainerCustomizer{tcmongodb.WithReplicaSet(replicaSetName), withKeyFile()}, opts...)
 	c, err := tcmongodb.Run(ctx, "mongo:"+version, opts...)
 	testcontainers.CleanupContainer(t, c)
 	if err != nil {
@@ -282,8 +282,37 @@ func startReplicaSet(t testing.TB, version string, opts ...testcontainers.Contai
 	if err != nil {
 		t.Fatalf("mongo:%s connection string: %v", version, err)
 	}
-	waitForMongo(ctx, t, version, uri)
+	password := randomPassword(t)
+	uri = createRoot(ctx, t, version, c, uri, password)
 	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri), ReplicaSet: replicaSetName, container: c, password: password}
+}
+
+// The keyfile, and the entrypoint that writes it before handing over to
+// the image's own.
+const (
+	mongoKeyFile    = "/tmp/pentym-test-keyfile"
+	mongoEntrypoint = "/tmp/pentym-test-entrypoint.sh"
+)
+
+// withKeyFile starts mongod with a new keyfile, which a replica set needs
+// for authentication.
+func withKeyFile() testcontainers.CustomizeRequestOption {
+	script := "#!/bin/bash\nset -euo pipefail\n" +
+		"openssl rand -base64 756 > " + mongoKeyFile + "\n" +
+		"chown mongodb:mongodb " + mongoKeyFile + "\nchmod 400 " + mongoKeyFile + "\n" +
+		"exec docker-entrypoint.sh \"$@\"\n"
+	return func(req *testcontainers.GenericContainerRequest) error {
+		for _, o := range []testcontainers.CustomizeRequestOption{
+			testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(script), ContainerFilePath: mongoEntrypoint, FileMode: 0o755}),
+			testcontainers.WithEntrypoint(mongoEntrypoint),
+			testcontainers.WithCmdArgs("--keyFile", mongoKeyFile),
+		} {
+			if err := o(req); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // StartMongoDBStandalone starts a MongoDB container of the given version as
@@ -294,8 +323,7 @@ func StartMongoDBStandalone(t testing.TB, version string) *MongoDB {
 	ctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 	defer cancel()
 
-	password := randomPassword(t)
-	c, err := tcmongodb.Run(ctx, "mongo:"+version, tcmongodb.WithUsername("root"), tcmongodb.WithPassword(password))
+	c, err := tcmongodb.Run(ctx, "mongo:"+version, testcontainers.WithCmdArgs("--auth"))
 	testcontainers.CleanupContainer(t, c)
 	if err != nil {
 		t.Fatalf("start mongo:%s: %v", version, err)
@@ -304,36 +332,49 @@ func StartMongoDBStandalone(t testing.TB, version string) *MongoDB {
 	if err != nil {
 		t.Fatalf("mongo:%s connection string: %v", version, err)
 	}
-	waitForMongo(ctx, t, version, uri)
+	password := randomPassword(t)
+	uri = createRoot(ctx, t, version, c, uri, password)
 	return &MongoDB{Version: version, URI: uri, TargetURI: withoutUser(t, uri), container: c, password: password}
 }
 
-// waitForMongo waits until the server accepts an authenticated ping from
-// the host. The image's entrypoint starts mongod once to create the root
-// user, stops it and starts it again; the module's wait can match the
-// first start's "Waiting for connections", so the server may still be
-// restarting when the container is reported ready.
-func waitForMongo(ctx context.Context, t testing.TB, version, uri string) {
+// createRoot creates the root user through the localhost exception, from
+// mongosh in the container, and returns uri with its credentials. Not the
+// image's MONGO_INITDB_ROOT_* variables: with them its entrypoint starts
+// mongod to create the user, stops it and starts it again, and the second
+// start can fail with "Address already in use" (exit code 48). Only a
+// login from the host proves the user exists: mongosh's exit code does
+// not, and a replica set takes a moment to elect itself primary, which
+// createUser needs.
+func createRoot(ctx context.Context, t testing.TB, version string, c testcontainers.Container, uri, password string) string {
 	t.Helper()
+	u, err := url.Parse(uri)
+	if err != nil {
+		t.Fatalf("mongo:%s connection string: %v", version, err)
+	}
+	u.User = url.UserPassword("root", password)
+	uri = u.String()
 	client, err := mongo.Connect(options.Client().ApplyURI(uri).SetServerSelectionTimeout(2 * time.Second))
 	if err != nil {
 		t.Fatalf("mongo:%s client: %v", version, err)
 	}
 	defer func() { _ = client.Disconnect(context.Background()) }()
+	create := `db.getSiblingDB("admin").createUser({user: "root", pwd: "` + password + `", roles: ["root"]})`
 	var last error
 	for ctx.Err() == nil {
+		_, _, _ = execContext(ctx, c, []string{"mongosh", "--quiet", "--norc", "--eval", create})
 		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		last = client.Ping(pctx, nil)
 		cancel()
 		if last == nil {
-			return
+			return uri
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	t.Fatalf("mongo:%s did not accept connections: %v", version, last)
+	t.Fatalf("mongo:%s: no login as root: %v", version, last)
+	return ""
 }
 
 // withoutUser removes the user and password from a MongoDB URI.

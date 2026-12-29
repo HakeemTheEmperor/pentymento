@@ -141,7 +141,7 @@ tools:
 - **`docker`** runs the official `postgres:<major>` or `mongo:<version>` image through the `docker` command, with the data directory mounted. On Linux the container runs as pentym's user, so the data files stay pentym's.
 - **`local`** runs `postgres` or `mongod` from the first directory in `tools.<engine>`, or on PATH, whose version matches the backup. List several directories to keep several versions.
 - Providers are tried in `instance_provider` order; when none can start the version needed, the error says why for each ([PTM-6001](../errors/PTM-6001.md)).
-- A side instance listens on `127.0.0.1` only, on a random port, and its superuser password is random, passed through files that only pentym's user can read, and never shown.
+- A side instance listens on `127.0.0.1` only, on a random port, and its superuser password is random, passed through files that only pentym's user can read or through a pipe, never on a command line, and never shown.
 - `work_dir` holds each running instance's files under `instances/`, and temporary credential files under `secrets/`. Before starting an instance, pentym removes what a crashed run on the same machine left behind: servers, containers (labelled `pentym.owner-pid` and `pentym.owner-host`) and credential files.
 - `pentym doctor` reports what each provider can start.
 

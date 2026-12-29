@@ -140,6 +140,15 @@ func use(ctx context.Context, t *testing.T, engine string, c Conn) {
 		if n, err := coll.CountDocuments(ctx, bson.D{}); err != nil || n != 1 {
 			t.Errorf("count = %d, %v", n, err)
 		}
+		// Authentication is on: without the password, nothing is read.
+		anon, err := mongoClientNoAuth(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = anon.Disconnect(context.Background()) }()
+		if _, err := anon.Database("pentym_test").Collection("t").CountDocuments(ctx, bson.D{}); err == nil {
+			t.Error("a client without credentials read the side instance")
+		}
 	}
 }
 
