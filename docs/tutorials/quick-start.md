@@ -5,7 +5,7 @@ You will set up Pentymento on a Linux server that runs Postgres, take a first sn
 - root (`sudo`) on the server;
 - Postgres 16, 17 or 18 on it, with `wal_level` at its default, `replica`;
 - a place for backups: a local directory, as here, or an [S3-compatible bucket](../how-to/s3-and-r2.md);
-- Go 1.26 or newer, to install `pentym`.
+- Go 1.26 or newer, to install `pentym`; the README lists [the other ways](../../README.md#install).
 
 For MongoDB, or a database on another host, the steps are the same; `pentym init` asks and adapts them. [Deployment setups](../how-to/deployment-setups.md) explains each.
 
@@ -16,6 +16,8 @@ go install github.com/HakeemTheEmperor/pentymento/cmd/pentym@latest
 sudo install "$(go env GOPATH)/bin/pentym" /usr/local/bin/pentym
 pentym --version
 ```
+
+A package or release archive works as well, as long as `sudo` finds `pentym`: `sudo` does not search Homebrew's directory on Linux, so put the binary in `/usr/local/bin`.
 
 ## 2. Answer init's questions
 

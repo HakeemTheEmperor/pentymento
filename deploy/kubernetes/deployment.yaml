@@ -52,7 +52,9 @@ spec:
                     app.kubernetes.io/instance: prod-pg
       containers:
         - name: pentym
-          image: ghcr.io/hakeemtheemperor/pentym:latest
+          # 1.x updates only: a new major version may change the repository
+          # format, so moving to it is a decision, not a pull.
+          image: ghcr.io/hakeemtheemperor/pentymento:1
           args: ["agent"]
           envFrom:
             - secretRef:
