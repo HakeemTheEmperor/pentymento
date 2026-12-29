@@ -150,6 +150,7 @@ func (l *Lease) Tick(ctx context.Context) error {
 }
 
 func (l *Lease) stepDown() {
+	probeLog("STEPDOWN %s %s since-ok %s", l.holder.Host, l.target, l.clock.Now().Sub(l.lastRenewOK)) // PROBE
 	l.held = false
 	l.obsKey, l.obsSince = "", time.Time{}
 }
@@ -158,7 +159,12 @@ func (l *Lease) stepDown() {
 // checking no newer generation exists.
 func (l *Lease) renew(ctx context.Context, now time.Time) error {
 	l.lastRenew = now
+	t0 := time.Now() // PROBE
+	defer func() {
+		probeLog("renew %s %s total %s since-ok %s", l.holder.Host, l.target, time.Since(t0), now.Sub(l.lastRenewOK))
+	}() // PROBE
 	newest, _, err := l.newest(ctx)
+	probeLog("renew %s %s newest %s err %v", l.holder.Host, l.target, time.Since(t0), err) // PROBE
 	if err != nil {
 		return err
 	}
@@ -168,9 +174,12 @@ func (l *Lease) renew(ctx context.Context, now time.Time) error {
 	}
 	rec := l.record(StateHeld)
 	rec.Seq = l.seq + 1
+	t1 := time.Now() // PROBE
 	if err := putRecord(ctx, l.be, leaseKey(l.target, l.gen), rec, false); err != nil {
+		probeLog("renew %s %s put %s err %v", l.holder.Host, l.target, time.Since(t1), err) // PROBE
 		return err
 	}
+	probeLog("renew %s %s put %s ok", l.holder.Host, l.target, time.Since(t1)) // PROBE
 	l.seq = rec.Seq
 	l.lastRenewOK = now
 	return nil

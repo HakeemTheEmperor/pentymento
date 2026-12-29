@@ -33,10 +33,14 @@ var retrySleep = time.Sleep
 func withRetry(op func() error) error {
 	wait := retryFirst
 	var err error
-	for range retryAttempts {
+	for i := range retryAttempts {
 		if err = op(); err == nil || !retryable(err) {
+			if i > 0 { // PROBE
+				probeLog("retry ended after %d attempts, err %v", i+1, err) // PROBE
+			} // PROBE
 			return err
 		}
+		probeLog("retry attempt %d: %v", i+1, err) // PROBE
 		retrySleep(wait)
 		wait = min(wait*2, retryMax)
 	}
