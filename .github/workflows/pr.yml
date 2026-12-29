@@ -89,7 +89,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go test -race ./...
+      - run: go test -race -count=1 ./... # PROBE: -count=1 so a re-run runs the tests
         shell: bash
         env:
           PENTYM_PROBE_LOG: ${{ runner.temp }}/probe-lease.log # PROBE
@@ -97,7 +97,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: probe-lease-${{ matrix.os }}
+          name: probe-lease-${{ matrix.os }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/probe-lease.log
           if-no-files-found: warn
           retention-days: 7
