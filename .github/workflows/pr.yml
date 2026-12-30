@@ -101,6 +101,11 @@ jobs:
           path: ${{ runner.temp }}/probe-lease.log
           if-no-files-found: warn
           retention-days: 7
+      # PROBE: a re-run deletes earlier attempts' artifacts, but not their
+      # job logs, so a failing attempt prints its probe log here too.
+      - if: failure()
+        shell: bash
+        run: cat "$RUNNER_TEMP/probe-lease.log" || true
 
   fuzz:
     # Every byte parser for a few seconds each; nightly runs them for long.

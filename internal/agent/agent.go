@@ -445,6 +445,7 @@ func (a *Agent) leaseLoop(ctx context.Context, tl *targetLoop) {
 	defer ticker.Stop()
 	for {
 		if err := tl.lease.Tick(ctx); err != nil && ctx.Err() == nil {
+			probeLog("TICK-ERR %s %s: %v", a.o.Host, tl.target().Name, err) // PROBE
 			log.Warn("the capture lease could not be renewed or checked", "error", err)
 			tl.mu.Lock()
 			tl.lastErr = err.Error()
@@ -454,6 +455,7 @@ func (a *Agent) leaseLoop(ctx context.Context, tl *targetLoop) {
 		switch {
 		case may && stopCapture == nil:
 			gen := tl.lease.Generation()
+			probeLog("HELD %s %s gen %d", a.o.Host, tl.target().Name, gen) // PROBE
 			log.Info("holding the capture lease", "generation", gen)
 			a.setHeld(tl, true, gen)
 			t := tl.target()
@@ -464,6 +466,7 @@ func (a *Agent) leaseLoop(ctx context.Context, tl *targetLoop) {
 			stopCapture = a.startCapture(ctx, t, log)
 			startSchedules(t)
 		case !may && stopCapture != nil:
+			probeLog("LOST %s %s", a.o.Host, tl.target().Name) // PROBE
 			log.Warn("lost the capture lease; capture and schedules stopped")
 			stop()
 		}
