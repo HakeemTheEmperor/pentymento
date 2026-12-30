@@ -132,6 +132,8 @@ func TestNotifyGap(t *testing.T) {
 // TestNotifyMonitor: retained WAL past the critical threshold alerts only
 // once it has held for 2 minutes, and resolves 5 minutes after it clears.
 func TestNotifyMonitor(t *testing.T) {
+	probeLog("TEST %s start", t.Name())                     // PROBE
+	t.Cleanup(func() { probeLog("TEST %s end", t.Name()) }) // PROBE
 	dir := newRepoDir(t)
 	e := &walEngine{segEvery: time.Hour, health: engine.LogHealth{Head: "1/0/9000000", RetainedBytes: 60 << 30}}
 	o := captureOptions(t, dir, e, &backups{})
@@ -143,6 +145,7 @@ func TestNotifyMonitor(t *testing.T) {
 		t.Fatal("alerted within the hold")
 	}
 	b.skew.Store(int64(notify.HoldFor))
+	probeLog("TEST %s skew set", t.Name()) // PROBE
 	waitFor(t, "the held alert", 5*time.Second, func() bool { return b.find(notify.EventSlotRetention, notify.KindAlert) != nil })
 	if p := b.find(notify.EventSlotRetention, notify.KindAlert); p.Severity != "critical" ||
 		!strings.Contains(p.Fact, "retains 60.0 GiB of WAL") || !strings.Contains(p.Next, "max_slot_wal_keep_size") {

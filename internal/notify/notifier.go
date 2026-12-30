@@ -103,6 +103,7 @@ func (n *Notifier) Raise(ctx context.Context, c Condition) {
 	if n.o.Config.RedactObjectNames {
 		c = redact(c)
 	}
+	probeLog("raise %s %s %s", n.o.WorkDir, c.Event, c.Severity) // PROBE
 	n.track(ctx, func(t *tracker, now time.Time) []Alert { return t.raise(c, now) })
 }
 
@@ -137,9 +138,14 @@ func (n *Notifier) Succeeded(_ context.Context, job, target string) {
 func (n *Notifier) track(_ context.Context, fn func(*tracker, time.Time) []Alert) {
 	now := n.o.Now()
 	var alerts []Alert
+	t0 := time.Now() // PROBE
 	if err := n.store.update(func(t *tracker) { alerts = fn(t, now) }); err != nil {
+		probeLog("UPDATE-ERR %s after %s: %v", n.o.WorkDir, time.Since(t0), err) // PROBE
 		n.o.Log.Error("could not update the notification state", "error", err)
 		return
+	}
+	if d := time.Since(t0); len(alerts) > 0 || d > 500*time.Millisecond { // PROBE
+		probeLog("update %s alerts %d took %s", n.o.WorkDir, len(alerts), d)
 	}
 	n.route(alerts, now)
 }
@@ -169,6 +175,7 @@ func (n *Notifier) route(alerts []Alert, now time.Time) {
 func (n *Notifier) queue(channel string, a Alert, now time.Time) {
 	m := message{ID: newID(now), Channel: channel, Alert: a, Created: now.UTC(), Next: now.UTC()}
 	if err := n.store.put(m); err != nil {
+		probeLog("PUT-ERR %s %s: %v", n.o.WorkDir, a.Event, err) // PROBE
 		n.o.Log.Error("could not queue a notification", "channel", channel, "event", a.Event, "error", err)
 	}
 }
@@ -204,6 +211,7 @@ func (n *Notifier) flush(ctx context.Context, budget time.Duration) int {
 	for ctx.Err() == nil {
 		c, ok, err := n.store.claimNext(n.o.Now())
 		if err != nil {
+			probeLog("CLAIM-ERR %s: %v", n.o.WorkDir, err) // PROBE
 			n.o.Log.Error("could not read the notification outbox", "error", err)
 			break
 		}
@@ -227,6 +235,7 @@ func (n *Notifier) deliver(ctx context.Context, c claimed) bool {
 		return true
 	}
 	err := n.send.send(ctx, m.Channel, ch, m)
+	probeLog("deliver %s %s %s err %v", n.o.WorkDir, m.Alert.Event, m.Alert.Kind, err) // PROBE
 	now := n.o.Now()
 	m.Attempts++
 	if err == nil {
